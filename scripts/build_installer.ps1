@@ -7,12 +7,12 @@ Write-Host " Building YT Media Downloader Companion Server (Windows)"
 Write-Host "===================================================================="
 
 Stop-Process -Name "YTDownloader" -ErrorAction SilentlyContinue
-Stop-Process -Name "Setup_YT_Downloader-Win-v1.3.2" -ErrorAction SilentlyContinue
+Stop-Process -Name "Setup_YT_Downloader-Win-v1.3.3" -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
 
 Write-Host "1. Compiling standalone Windows binary with PyInstaller..."
 Set-Location $BaseDir
-python -m PyInstaller --onefile --clean --noconsole --name "YTDownloader" --distpath "native-host" --icon "icon.ico" --version-file "scripts\version_info.txt" "linux-host\ytdl_host.py"
+python -m PyInstaller --onefile --clean --noconsole --name "YTDownloader" --distpath "native-host" --icon "icon.ico" --version-file "scripts\version_info.txt" --collect-data "yt_dlp_ejs" --collect-submodules "yt_dlp" "linux-host\ytdl_host.py"
 
 Write-Host "2. Packaging with Inno Setup..."
 # Look for Inno Setup in common locations
@@ -33,5 +33,5 @@ if (-not (Test-Path $InnoSetupPath)) {
 
 Write-Host "===================================================================="
 Write-Host " Build complete! Windows release ready at:"
-Write-Host " Output\Setup_YT_Downloader-Win-v1.3.2.exe"
+Write-Host " Output\Setup_YT_Downloader-Win-v1.3.3.exe"
 Write-Host "===================================================================="

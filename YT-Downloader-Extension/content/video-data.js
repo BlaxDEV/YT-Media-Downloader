@@ -77,36 +77,54 @@ window.YTDL.videoData = {
     }
     if (container) container.textContent = "";
 
-    const info = await window.YTDL.serverPost("/info", { url: window.YTDL.state.currentVideoUrl });
+    const [info, data] = await Promise.all([
+      window.YTDL.serverPost("/info", { url: window.YTDL.state.currentVideoUrl }),
+      window.YTDL.serverPost("/formats", { url: window.YTDL.state.currentVideoUrl })
+    ]);
+    const errEl = document.getElementById("ytdl-server-err");
     if (info.error) {
-      const errEl = document.getElementById("ytdl-server-err");
-      if (errEl) errEl.style.display = "flex";
-      if (loadEl) loadEl.style.display = "none";
+      if (info.error === "Servidor no disponible") {
+        if (errEl) errEl.style.display = "flex";
+        if (loadEl) loadEl.style.display = "none";
+      } else {
+        if (errEl) errEl.style.display = "none";
+        if (loadEl) {
+          loadEl.textContent = "";
+          const errSpan = document.createElement("span");
+          errSpan.style.color = "#f44336";
+          errSpan.textContent = info.error;
+          loadEl.appendChild(errSpan);
+        }
+      }
       return;
     }
+    if (errEl) errEl.style.display = "none";
 
     window.YTDL.state.videoInfo = info;
 
-    const data = await window.YTDL.serverPost("/formats", { url: window.YTDL.state.currentVideoUrl });
     if (data.error) {
       if (loadEl) { loadEl.textContent = ""; const errSpan = document.createElement("span"); errSpan.style.color = "#f44336"; errSpan.textContent = data.error; loadEl.appendChild(errSpan); }
       return;
     }
 
     window.YTDL.state.formatsData = data;
-
-    if (window.YTDL.state.currentVideoUrl.includes("list=")) {
-      try {
-        const plData = await window.YTDL.serverPost("/playlist_info", { url: window.YTDL.state.currentVideoUrl });
-        if (plData && !plData.error && Array.isArray(plData.items)) {
-          window.YTDL.state.playlistInfo = plData;
-        }
-      } catch (e) {}
-    } else {
-      window.YTDL.state.playlistInfo = null;
-    }
+    window.YTDL.state.playlistInfo = null;
 
     this.renderQualities();
+
+    // Load playlist metadata in the background so quality buttons render immediately
+    if (currentUrl.includes("list=")) {
+      window.YTDL.serverPost("/playlist_info", { url: currentUrl }).then((plData) => {
+        if (window.YTDL.state.currentVideoUrl !== currentUrl) return;
+        if (plData && !plData.error && Array.isArray(plData.items)) {
+          window.YTDL.state.playlistInfo = plData;
+          const panel = document.getElementById("ytdl-popup-panel");
+          if (panel && window.YTDL?.panelI18n?.applyPanelTranslations) {
+            window.YTDL.panelI18n.applyPanelTranslations(panel, window.YTDL.state.defaultSettings.defLang || "en");
+          }
+        }
+      }).catch(() => {});
+    }
   },
 
   // ─── Render Qualities ───────────────────────────────────────

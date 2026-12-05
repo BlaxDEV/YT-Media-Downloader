@@ -22,6 +22,11 @@ from urllib.parse import urlparse, parse_qs
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 
+try:
+    import yt_dlp as _yt_dlp_lib
+except Exception:
+    _yt_dlp_lib = None
+
 # Prevent crash when built with PyInstaller --noconsole (where sys.stdout/stderr are None)
 if sys.stdout is None:
     sys.stdout = open(os.devnull, "w", encoding="utf-8")
@@ -30,7 +35,7 @@ if sys.stderr is None:
 
 HOST = "127.0.0.1"
 PORT = 19836
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 
 # Determine base directory and tools path
 if getattr(sys, 'frozen', False):
@@ -195,6 +200,27 @@ def get_js_runtime_args():
                 return ["--js-runtimes", f"node:{p}"]
     return []
 
+
+def _get_js_runtime_dict():
+    """Return js_runtimes mapping for in-process yt_dlp.YoutubeDL."""
+    args = get_js_runtime_args()
+    if len(args) == 2 and ":" in args[1]:
+        name, path = args[1].split(":", 1)
+        return {name: {"path": path}}
+    return {}
+
+
+def _get_cookiesfrombrowser_tuple():
+    """Return cookiesfrombrowser tuple for in-process yt_dlp.YoutubeDL."""
+    args = get_browser_cookies_args()
+    if len(args) == 2:
+        spec = args[1]
+        if ":" in spec:
+            browser_name, profile = spec.split(":", 1)
+            return (browser_name, profile)
+        return (spec,)
+    return None
+
 IN_MEMORY_COOKIES_NETSCAPE = None
 COOKIES_LOCK = threading.Lock()
 
@@ -328,47 +354,262 @@ def _purge_legacy_cookies():
                     except Exception as e:
                         print(f"[YTDL-Security] Could not delete {fpath}: {e}")
 
-def select_output_folder(current_dir=None):
-    """Opens a native OS folder picker dialog to let the user pick a download folder."""
-    initial = current_dir if current_dir and os.path.exists(current_dir) else DEFAULT_DOWNLOAD_DIR
-    selected = None
-
-    # Try Tkinter (Standard on Windows/Linux/macOS)
+def _pick_folder_tk_main(initial_dir):
+    """Run Tkinter folder dialog on the current (main) thread and return selected path or None."""
     try:
         import tkinter as tk
         from tkinter import filedialog
         root = tk.Tk()
         root.withdraw()
-        root.attributes('-topmost', True)
+        root.attributes("-topmost", True)
+        root.lift()
+        root.focus_force()
         selected = filedialog.askdirectory(
-            initialdir=initial,
+            initialdir=initial_dir,
             title="Select Download Folder — YT Media Downloader"
         )
         root.destroy()
+        return selected or None
     except Exception:
-        pass
+        return None
 
-    # Fallback via PowerShell on Windows if Tkinter unavailable
-    if not selected and IS_WINDOWS:
+
+FOLDER_PICKER_LOCK = threading.Lock()
+_active_picker_proc = None
+
+
+def _terminate_stale_picker():
+    global _active_picker_proc
+    with FOLDER_PICKER_LOCK:
+        proc = _active_picker_proc
+        _active_picker_proc = None
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+
+def _run_picker_subprocess(cmd, env=None, creationflags=0, timeout=300):
+    """Run folder picker subprocess, cancelling any stale orphaned picker first."""
+    global _active_picker_proc
+    _terminate_stale_picker()
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        creationflags=creationflags,
+    )
+    with FOLDER_PICKER_LOCK:
+        _active_picker_proc = proc
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        return proc.returncode, stdout, stderr
+    except subprocess.TimeoutExpired:
         try:
-            ps_script = f"""
-            Add-Type -AssemblyName System.Windows.Forms
-            $f = New-Object System.Windows.Forms.FolderBrowserDialog
-            $f.Description = 'Select Download Folder — YT Media Downloader'
-            $f.SelectedPath = '{initial}'
-            if ($f.ShowDialog() -eq 'OK') {{ $f.SelectedPath }}
-            """
-            cf = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-            res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], capture_output=True, text=True, creationflags=cf)
-            if res.returncode == 0 and res.stdout.strip():
-                selected = res.stdout.strip()
+            proc.kill()
         except Exception:
             pass
+        return 1, "", "timeout"
+    finally:
+        with FOLDER_PICKER_LOCK:
+            if _active_picker_proc is proc:
+                _active_picker_proc = None
+
+
+def select_output_folder(current_dir=None):
+    """Opens a native OS folder picker dialog in an isolated STA/GUI process so repeated calls never hang."""
+    initial = current_dir if current_dir and os.path.isdir(current_dir) else DEFAULT_DOWNLOAD_DIR
+    selected = None
+
+    if IS_WINDOWS:
+        # Run PowerShell in -STA with a shown TopMost (0%-opacity) owner Form and COM IFileOpenDialog
+        # (FOS_PICKFOLDERS) so the modern full Windows Explorer dialog renders in front of browsers.
+        try:
+            ps_script = r"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class ModernFolderPicker {
+    [ComImport, Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7")]
+    private class FileOpenDialogRCW {}
+
+    [ComImport, Guid("42F85136-DB7E-439C-85F1-E4075D135FC8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFileOpenDialog {
+        [PreserveSig] int Show(IntPtr hwndOwner);
+        void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
+        void SetFileTypeIndex(uint iFileType);
+        void GetFileTypeIndex(out uint piFileType);
+        void Advise(IntPtr pfde, out uint pdwCookie);
+        void Unadvise(uint dwCookie);
+        void SetOptions(uint fos);
+        void GetOptions(out uint pfos);
+        void SetDefaultFolder(IShellItem psi);
+        void SetFolder(IShellItem psi);
+        void GetFolder(out IShellItem ppsi);
+        void GetCurrentSelection(out IShellItem ppsi);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+        void GetResult(out IShellItem ppsi);
+        void AddPlace(IShellItem psi, int fdap);
+        void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
+        void Close(int hr);
+        void SetClientGuid(ref Guid guid);
+        void ClearClientData();
+        void SetFilter(IntPtr pFilter);
+        void GetResults(out IntPtr ppenum);
+        void GetSelectedItems(out IntPtr ppsai);
+    }
+
+    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItem {
+        void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+        void GetParent(out IShellItem ppsi);
+        void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
+        void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        void Compare(IShellItem psi, uint hint, out int piOrder);
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    private static extern void SHCreateItemFromParsingName(string pszPath, IntPtr pbc, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItem ppv);
+
+    public static string Pick(IntPtr ownerHwnd, string initialDir, string title) {
+        var dlg = (IFileOpenDialog)new FileOpenDialogRCW();
+        try {
+            uint opts;
+            dlg.GetOptions(out opts);
+            dlg.SetOptions(opts | 0x20u | 0x40u); // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+            if (!string.IsNullOrEmpty(title)) dlg.SetTitle(title);
+            if (!string.IsNullOrEmpty(initialDir) && System.IO.Directory.Exists(initialDir)) {
+                try {
+                    Guid g = typeof(IShellItem).GUID;
+                    IShellItem item;
+                    SHCreateItemFromParsingName(initialDir, IntPtr.Zero, ref g, out item);
+                    dlg.SetFolder(item);
+                } catch {}
+            }
+            int hr = dlg.Show(ownerHwnd);
+            if (hr != 0) return null;
+            IShellItem res;
+            dlg.GetResult(out res);
+            string path;
+            res.GetDisplayName(0x80058000u, out path); // SIGDN_FILESYSPATH
+            return path;
+        } finally {
+            Marshal.ReleaseComObject(dlg);
+        }
+    }
+}
+"@
+$owner = New-Object System.Windows.Forms.Form
+$owner.Text = 'YT Media Downloader'
+$owner.FormBorderStyle = 'None'
+$owner.ShowInTaskbar = $true
+$owner.TopMost = $true
+$owner.Opacity = 0
+$owner.StartPosition = 'CenterScreen'
+$owner.Size = New-Object System.Drawing.Size(1, 1)
+$owner.Show()
+$owner.BringToFront()
+$owner.Activate()
+$picked = [ModernFolderPicker]::Pick($owner.Handle, $env:YTDL_PICK_INIT, 'Select Download Folder — YT Media Downloader')
+$owner.Close()
+$owner.Dispose()
+if ($picked) {
+    [Console]::Out.WriteLine($picked)
+}
+"""
+            env = os.environ.copy()
+            env["YTDL_PICK_INIT"] = initial
+            cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            rc, stdout, _ = _run_picker_subprocess(
+                ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                env=env,
+                creationflags=cf,
+                timeout=300,
+            )
+            if rc == 0:
+                out = (stdout or "").strip()
+                if out:
+                    selected = out
+                else:
+                    return None
+        except Exception:
+            selected = None
+
+    # Non-Windows (or fallback if PowerShell unavailable): run isolated --pick-folder helper
+    if selected is None:
+        tmp_out_path = None
+        try:
+            tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".ytpick", delete=False, encoding="utf-8")
+            tmp_out_path = tmp.name
+            tmp.close()
+            if getattr(sys, "frozen", False):
+                pick_cmd = [sys.executable, "--pick-folder", initial, tmp_out_path]
+            else:
+                pick_cmd = [sys.executable, os.path.abspath(__file__), "--pick-folder", initial, tmp_out_path]
+            cf = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WINDOWS else 0
+            rc, _, _ = _run_picker_subprocess(pick_cmd, creationflags=cf, timeout=300)
+            if rc == 0 and os.path.exists(tmp_out_path):
+                with open(tmp_out_path, "r", encoding="utf-8") as rf:
+                    picked = rf.read().strip()
+                    if picked:
+                        selected = picked
+        except Exception:
+            pass
+        finally:
+            if tmp_out_path and os.path.exists(tmp_out_path):
+                try:
+                    os.remove(tmp_out_path)
+                except Exception:
+                    pass
+
+    # Linux/macOS native fallbacks if Tkinter subprocess returned nothing
+    if not selected and not IS_WINDOWS:
+        if platform.system() == "Darwin":
+            try:
+                rc, stdout, _ = _run_picker_subprocess(
+                    ["osascript", "-e", f'POSIX path of (choose folder with prompt "Select Download Folder" default location POSIX file "{initial}")'],
+                    timeout=300,
+                )
+                if rc == 0 and (stdout or "").strip():
+                    selected = stdout.strip()
+            except Exception:
+                pass
+        else:
+            for tool_cmd in (
+                ["zenity", "--file-selection", "--directory", "--title=Select Download Folder — YT Media Downloader", f"--filename={initial}/"],
+                ["kdialog", "--getexistingdirectory", initial, "--title", "Select Download Folder — YT Media Downloader"],
+            ):
+                if shutil.which(tool_cmd[0]):
+                    try:
+                        rc, stdout, _ = _run_picker_subprocess(tool_cmd, timeout=300)
+                        if rc == 0 and (stdout or "").strip():
+                            selected = stdout.strip()
+                        break
+                    except Exception:
+                        pass
 
     if selected and os.path.exists(selected) and os.path.isdir(selected):
         return os.path.abspath(selected)
-    
-    return initial
+
+    return None
 
 def update_in_memory_cookies(cookies_list):
     """Sanitize and format cookies into a Netscape Cookie string in RAM only (0 disk persistence)."""
@@ -412,33 +653,41 @@ def _get_current_netscape_cookies():
     with COOKIES_LOCK:
         return IN_MEMORY_COOKIES_NETSCAPE
 
-def _run_ytdlp_cmd(args, timeout=None):
-    """Run yt-dlp with optional in-memory cookies and PO-Token using an ephemeral temp file deleted instantly after execution."""
-    cmd = [YTDLP_BIN] + args
-    
+def _run_ytdlp_cmd(args, timeout=None, use_cookies=True, remote_ejs=False, player_clients=None):
+    """Run yt-dlp with JS runtime, optional cookies/PO-Token, and optional remote EJS/client overrides."""
+    cmd = [YTDLP_BIN] + list(args)
+
     js_args = get_js_runtime_args()
     if js_args:
         cmd.extend(js_args)
 
-    netscape_str = _get_current_netscape_cookies()
+    if remote_ejs:
+        cmd.extend(["--remote-components", "ejs:github"])
+
     po_token_str = _get_current_po_token()
+    youtube_args = []
+    if use_cookies and po_token_str:
+        youtube_args.append(f"po_token=web+{po_token_str}")
+    if player_clients:
+        youtube_args.append(f"player_client={player_clients}")
+    if youtube_args:
+        cmd.extend(["--extractor-args", f"youtube:{';'.join(youtube_args)}"])
+
     temp_cookie_path = None
-
-    if po_token_str:
-        cmd.extend(["--extractor-args", f"youtube:po_token=web+{po_token_str}"])
-
-    browser_cookies = get_browser_cookies_args()
-    if browser_cookies:
-        cmd.extend(browser_cookies)
-    elif netscape_str:
-        try:
-            tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".ytck", delete=False, encoding="utf-8")
-            tmp.write(netscape_str)
-            tmp.close()
-            temp_cookie_path = tmp.name
-            cmd.extend(["--cookies", temp_cookie_path])
-        except Exception as e:
-            print(f"[YTDL] Error creating ephemeral cookie temp file: {e}")
+    if use_cookies:
+        netscape_str = _get_current_netscape_cookies()
+        browser_cookies = get_browser_cookies_args()
+        if browser_cookies:
+            cmd.extend(browser_cookies)
+        elif netscape_str:
+            try:
+                tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".ytck", delete=False, encoding="utf-8")
+                tmp.write(netscape_str)
+                tmp.close()
+                temp_cookie_path = tmp.name
+                cmd.extend(["--cookies", temp_cookie_path])
+            except Exception as e:
+                print(f"[YTDL] Error creating ephemeral cookie temp file: {e}")
 
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **_subprocess_kwargs)
@@ -449,6 +698,252 @@ def _run_ytdlp_cmd(args, timeout=None):
                 os.remove(temp_cookie_path)
             except Exception:
                 pass
+
+
+def _run_ytdlp_with_fallbacks(args, timeout=None, player_clients_fallback="android_vr,android,ios,mweb,web"):
+    """Run yt-dlp with automatic fallbacks for player JS updates and cookie/client blocks."""
+    strategies = [
+        {"use_cookies": True, "remote_ejs": False, "player_clients": None},
+        {"use_cookies": True, "remote_ejs": True, "player_clients": None},
+        {"use_cookies": False, "remote_ejs": True, "player_clients": player_clients_fallback},
+    ]
+    first_res = None
+    last_res = None
+    for strat in strategies:
+        res = _run_ytdlp_cmd(args, timeout=timeout, **strat)
+        if first_res is None:
+            first_res = res
+        last_res = res
+        if res.returncode == 0 and res.stdout and res.stdout.strip():
+            return res
+    # Prefer original error if cookieless retry hit an auth/age gate
+    if last_res and first_res and "Sign in to confirm" in (last_res.stderr or "") and "Sign in to confirm" not in (first_res.stderr or ""):
+        return first_res
+    return last_res
+
+
+_INFO_CACHE = {}
+_INFO_CACHE_LOCK = threading.Lock()
+_INFLIGHT_EXTRACTIONS = {}
+_INFO_CACHE_TTL = 180.0
+_INFO_CACHE_MAX = 50
+
+
+class _QuietYtdlpLogger:
+    def debug(self, msg):
+        pass
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        pass
+
+
+def _canonical_video_key(url):
+    vid = _extract_video_id(url)
+    if vid:
+        return f"yt:{vid}"
+    return (url or "").strip()
+
+
+def _extract_info_inprocess_single(url, use_cookies=False, remote_ejs=False, player_clients=None):
+    """Run in-process yt_dlp.YoutubeDL extraction without subprocess startup overhead."""
+    if _yt_dlp_lib is None:
+        return None, "yt_dlp library unavailable"
+
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "logger": _QuietYtdlpLogger(),
+        "skip_download": True,
+    }
+    js_dict = _get_js_runtime_dict()
+    if js_dict:
+        ydl_opts["js_runtimes"] = js_dict
+    if remote_ejs:
+        ydl_opts["remote_components"] = ["ejs:github"]
+
+    youtube_ea = {}
+    po_token_str = _get_current_po_token()
+    if use_cookies and po_token_str:
+        youtube_ea["po_token"] = [f"web+{po_token_str}"]
+    if player_clients:
+        youtube_ea["player_client"] = [c.strip() for c in player_clients.split(",") if c.strip()]
+    if youtube_ea:
+        ydl_opts["extractor_args"] = {"youtube": youtube_ea}
+
+    temp_cookie_path = None
+    if use_cookies:
+        cfb = _get_cookiesfrombrowser_tuple()
+        netscape_str = _get_current_netscape_cookies()
+        if cfb:
+            ydl_opts["cookiesfrombrowser"] = cfb
+        elif netscape_str:
+            try:
+                tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".ytck", delete=False, encoding="utf-8")
+                tmp.write(netscape_str)
+                tmp.close()
+                temp_cookie_path = tmp.name
+                ydl_opts["cookiefile"] = temp_cookie_path
+            except Exception:
+                pass
+
+    try:
+        with _yt_dlp_lib.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if info:
+                return ydl.sanitize_info(info), None
+            return None, "Empty video info"
+    except Exception as e:
+        return None, str(e)
+    finally:
+        if temp_cookie_path and os.path.exists(temp_cookie_path):
+            try:
+                os.remove(temp_cookie_path)
+            except Exception:
+                pass
+
+
+def _extract_video_json_uncached(url):
+    """Extract raw yt-dlp info dict using fast in-process library first, with CLI fallback."""
+    target_url = url
+    vid = _extract_video_id(url)
+    if vid and "list=" in url:
+        target_url = f"https://www.youtube.com/watch?v={vid}"
+
+    if _yt_dlp_lib is not None:
+        # Cookieless first: ~1-2s faster and returns full 144p-4K format list without reading browser DB.
+        # Falls back to browser cookies & remote EJS if auth/age-gate/solver requires them.
+        strategies = [
+            {"use_cookies": False, "remote_ejs": False, "player_clients": None},
+            {"use_cookies": True, "remote_ejs": False, "player_clients": None},
+            {"use_cookies": True, "remote_ejs": True, "player_clients": None},
+            {"use_cookies": False, "remote_ejs": True, "player_clients": "android_vr,android,ios,mweb,web"},
+        ]
+        last_err = None
+        best_info = None
+        best_res_count = -1
+        for strat in strategies:
+            info, err = _extract_info_inprocess_single(target_url, **strat)
+            if info:
+                fmts = _extract_video_formats(info)
+                res_count = len(set(f["resolution"] for f in fmts))
+                if res_count > best_res_count:
+                    best_info = info
+                    best_res_count = res_count
+                if res_count > 1:
+                    return info, None
+            elif err:
+                last_err = err
+        if best_info is not None:
+            return best_info, None
+        if last_err:
+            return None, last_err
+
+    # Fallback to external yt-dlp binary (when yt_dlp Python library is not installed)
+    res = _run_ytdlp_with_fallbacks(
+        ["--dump-json", "--no-warnings", "--no-playlist", target_url],
+        player_clients_fallback="android_vr,android,ios,mweb,web"
+    )
+    if res.returncode != 0 or not (res.stdout or "").strip():
+        err_msg = res.stderr.strip() if res.stderr else f"Error executing yt-dlp (exit code {res.returncode})"
+        return None, err_msg
+    return json.loads(res.stdout), None
+
+
+def _get_or_extract_video_json(url):
+    """Share and cache yt-dlp info extraction across /info and /formats for instant quality loading."""
+    key = _canonical_video_key(url)
+    now = time.time()
+
+    with _INFO_CACHE_LOCK:
+        cached = _INFO_CACHE.get(key)
+        if cached and (now - cached["ts"] < _INFO_CACHE_TTL):
+            return cached["info"], None
+
+        inflight = _INFLIGHT_EXTRACTIONS.get(key)
+        if inflight is None:
+            inflight = {"event": threading.Event(), "info": None, "error": None}
+            _INFLIGHT_EXTRACTIONS[key] = inflight
+            is_owner = True
+        else:
+            is_owner = False
+
+    if not is_owner:
+        inflight["event"].wait(timeout=60)
+        return inflight["info"], inflight["error"]
+
+    try:
+        info, err = _extract_video_json_uncached(url)
+        inflight["info"] = info
+        inflight["error"] = err
+        if info and not err:
+            with _INFO_CACHE_LOCK:
+                if len(_INFO_CACHE) >= _INFO_CACHE_MAX:
+                    oldest_key = min(_INFO_CACHE.keys(), key=lambda k: _INFO_CACHE[k]["ts"])
+                    _INFO_CACHE.pop(oldest_key, None)
+                _INFO_CACHE[key] = {"ts": time.time(), "info": info}
+        return info, err
+    finally:
+        inflight["event"].set()
+        with _INFO_CACHE_LOCK:
+            if _INFLIGHT_EXTRACTIONS.get(key) is inflight:
+                _INFLIGHT_EXTRACTIONS.pop(key, None)
+
+
+def _fetch_video_info(url):
+    """Fetch metadata and chapters for a YouTube video."""
+    info, err_msg = _get_or_extract_video_json(url)
+    if err_msg or not info:
+        return None, err_msg or "Failed to fetch video info"
+    chapters = []
+    for idx, ch in enumerate(info.get("chapters") or []):
+        chapters.append({
+            "index": idx + 1,
+            "title": ch.get("title", f"Chapter {idx + 1}"),
+            "start_time": ch.get("start_time", 0),
+            "end_time": ch.get("end_time", 0)
+        })
+    return {
+        "title": info.get("title", "YouTube Video"),
+        "duration": info.get("duration", 0),
+        "thumbnail": info.get("thumbnail", ""),
+        "uploader": info.get("uploader", ""),
+        "chapters": chapters
+    }, None
+
+
+def _fetch_video_formats(url):
+    """Fetch available video/audio formats, subtitles, and audio tracks."""
+    info, err_msg = _get_or_extract_video_json(url)
+    if err_msg or not info:
+        return None, err_msg or "Failed to fetch video formats"
+    formats = _extract_video_formats(info)
+
+    # Fallback: if single resolution returned, retry with multi-client player_client (cookieless + remote EJS)
+    if len(set(f["resolution"] for f in formats)) <= 1:
+        retry_res = _run_ytdlp_cmd(
+            ["--dump-json", "--no-warnings", "--no-playlist", url],
+            use_cookies=False,
+            remote_ejs=True,
+            player_clients="android_vr,android,ios,mweb,web"
+        )
+        if retry_res.returncode == 0 and retry_res.stdout.strip():
+            retry_info = json.loads(retry_res.stdout)
+            retry_formats = _extract_video_formats(retry_info)
+            if len(retry_formats) > len(formats):
+                formats = retry_formats
+                info = retry_info
+
+    return {
+        "formats": formats,
+        "title": info.get("title", "Video"),
+        "subtitles": list((info.get("subtitles") or {}).keys()),
+        "automatic_captions": list((info.get("automatic_captions") or {}).keys()),
+        "audio_tracks": _extract_audio_tracks(info)
+    }, None
 
 # Default download directory (Documents/YTDownloader)
 DOCUMENTS_DIR = os.path.join(os.path.expanduser("~"), "Documents")
@@ -780,29 +1275,11 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "URL is required"}, status_code=400)
                 return
             try:
-                res = _run_ytdlp_cmd(["--dump-json", "--no-warnings", "--no-playlist", url])
-                if res.returncode != 0:
-                    res = _run_ytdlp_cmd(["--dump-json", "--no-warnings", "--no-playlist", "--extractor-args", "youtube:player_client=android,web", url])
-                if res.returncode != 0:
-                    err_msg = res.stderr.strip() if res.stderr else f"Error executing yt-dlp (exit code {res.returncode})"
+                data, err_msg = _fetch_video_info(url)
+                if err_msg:
                     self._send_json({"error": err_msg}, status_code=500)
                     return
-                info = json.loads(res.stdout)
-                chapters = []
-                for idx, ch in enumerate(info.get("chapters") or []):
-                    chapters.append({
-                        "index": idx + 1,
-                        "title": ch.get("title", f"Chapter {idx + 1}"),
-                        "start_time": ch.get("start_time", 0),
-                        "end_time": ch.get("end_time", 0)
-                    })
-                self._send_json({
-                    "title": info.get("title", "YouTube Video"),
-                    "duration": info.get("duration", 0),
-                    "thumbnail": info.get("thumbnail", ""),
-                    "uploader": info.get("uploader", ""),
-                    "chapters": chapters
-                })
+                self._send_json(data)
             except Exception as e:
                 self._send_json({"error": f"Error fetching video info: {str(e)}"}, status_code=500)
 
@@ -812,33 +1289,11 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "URL is required"}, status_code=400)
                 return
             try:
-                res = _run_ytdlp_cmd(["--dump-json", "--no-warnings", "--no-playlist", url])
-                if res.returncode != 0:
-                    res = _run_ytdlp_cmd(["--dump-json", "--no-warnings", "--no-playlist", "--extractor-args", "youtube:player_client=android,ios,mweb,web", url])
-                if res.returncode != 0:
-                    err_msg = res.stderr.strip() if res.stderr else f"Error executing yt-dlp (exit code {res.returncode})"
+                data, err_msg = _fetch_video_formats(url)
+                if err_msg:
                     self._send_json({"error": err_msg}, status_code=500)
                     return
-                info = json.loads(res.stdout)
-                formats = _extract_video_formats(info)
-
-                # Fallback: if single resolution returned, retry with multi-client player_client
-                if len(set(f["resolution"] for f in formats)) <= 1:
-                    retry_res = _run_ytdlp_cmd(["--dump-json", "--no-warnings", "--no-playlist", "--extractor-args", "youtube:player_client=android,ios,mweb,web", url])
-                    if retry_res.returncode == 0:
-                        retry_info = json.loads(retry_res.stdout)
-                        retry_formats = _extract_video_formats(retry_info)
-                        if len(retry_formats) > len(formats):
-                            formats = retry_formats
-                            info = retry_info
-
-                self._send_json({
-                    "formats": formats,
-                    "title": info.get("title", "Video"),
-                    "subtitles": list((info.get("subtitles") or {}).keys()),
-                    "automatic_captions": list((info.get("automatic_captions") or {}).keys()),
-                    "audio_tracks": _extract_audio_tracks(info)
-                })
+                self._send_json(data)
             except Exception as e:
                 self._send_json({"error": f"Error fetching formats: {str(e)}"}, status_code=500)
 
@@ -897,29 +1352,11 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "URL is required"}, status_code=400)
                 return
             try:
-                res = _run_ytdlp_cmd(["--dump-json", "--no-warnings", "--no-playlist", url])
-                if res.returncode != 0:
-                    res = _run_ytdlp_cmd(["--dump-json", "--no-warnings", "--no-playlist", "--extractor-args", "youtube:player_client=android,web", url])
-                if res.returncode != 0:
-                    err_msg = res.stderr.strip() if res.stderr else f"Error executing yt-dlp (exit code {res.returncode})"
+                data, err_msg = _fetch_video_info(url)
+                if err_msg:
                     self._send_json({"error": err_msg}, status_code=500)
                     return
-                info = json.loads(res.stdout)
-                chapters = []
-                for idx, ch in enumerate(info.get("chapters") or []):
-                    chapters.append({
-                        "index": idx + 1,
-                        "title": ch.get("title", f"Chapter {idx + 1}"),
-                        "start_time": ch.get("start_time", 0),
-                        "end_time": ch.get("end_time", 0)
-                    })
-                self._send_json({
-                    "title": info.get("title", "YouTube Video"),
-                    "duration": info.get("duration", 0),
-                    "thumbnail": info.get("thumbnail", ""),
-                    "uploader": info.get("uploader", ""),
-                    "chapters": chapters
-                })
+                self._send_json(data)
             except Exception as e:
                 self._send_json({"error": f"Error fetching video info: {str(e)}"}, status_code=500)
 
@@ -929,33 +1366,11 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "URL is required"}, status_code=400)
                 return
             try:
-                res = _run_ytdlp_cmd(["--dump-json", "--no-warnings", "--no-playlist", url])
-                if res.returncode != 0:
-                    res = _run_ytdlp_cmd(["--dump-json", "--no-warnings", "--no-playlist", "--extractor-args", "youtube:player_client=android,ios,mweb,web", url])
-                if res.returncode != 0:
-                    err_msg = res.stderr.strip() if res.stderr else f"Error executing yt-dlp (exit code {res.returncode})"
+                data, err_msg = _fetch_video_formats(url)
+                if err_msg:
                     self._send_json({"error": err_msg}, status_code=500)
                     return
-                info = json.loads(res.stdout)
-                formats = _extract_video_formats(info)
-
-                # Fallback: if single resolution returned, retry with multi-client player_client
-                if len(set(f["resolution"] for f in formats)) <= 1:
-                    retry_res = _run_ytdlp_cmd(["--dump-json", "--no-warnings", "--no-playlist", "--extractor-args", "youtube:player_client=android,ios,mweb,web", url])
-                    if retry_res.returncode == 0:
-                        retry_info = json.loads(retry_res.stdout)
-                        retry_formats = _extract_video_formats(retry_info)
-                        if len(retry_formats) > len(formats):
-                            formats = retry_formats
-                            info = retry_info
-
-                self._send_json({
-                    "formats": formats,
-                    "title": info.get("title", "Video"),
-                    "subtitles": list((info.get("subtitles") or {}).keys()),
-                    "automatic_captions": list((info.get("automatic_captions") or {}).keys()),
-                    "audio_tracks": _extract_audio_tracks(info)
-                })
+                self._send_json(data)
             except Exception as e:
                 self._send_json({"error": f"Error fetching formats: {str(e)}"}, status_code=500)
 
@@ -965,27 +1380,37 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "URL is required"}, status_code=400)
                 return
             try:
-                res = _run_ytdlp_cmd(["--flat-playlist", "--dump-json", "--no-warnings", "--playlist-end", "100", url])
-                if res.returncode != 0:
-                    err_msg = res.stderr.strip() if res.stderr else f"Error fetching playlist info (exit code {res.returncode})"
-                    self._send_json({"error": err_msg}, status_code=500)
-                    return
-                
                 items = []
                 playlist_title = "Playlist"
-                lines = [line.strip() for line in res.stdout.strip().split("\n") if line.strip()]
-                for idx, line in enumerate(lines):
+                entries = None
+                if _yt_dlp_lib is not None:
                     try:
-                        item_json = json.loads(line)
+                        pl_opts = {
+                            "quiet": True,
+                            "no_warnings": True,
+                            "extract_flat": "in_playlist",
+                            "playlistend": 100,
+                            "logger": _QuietYtdlpLogger(),
+                        }
+                        with _yt_dlp_lib.YoutubeDL(pl_opts) as ydl:
+                            pl_info = ydl.extract_info(url, download=False)
+                        if pl_info:
+                            playlist_title = pl_info.get("title") or playlist_title
+                            entries = list(pl_info.get("entries") or [])
+                    except Exception:
+                        entries = None
+
+                if entries is not None:
+                    for idx, item_json in enumerate(entries):
+                        if not isinstance(item_json, dict):
+                            continue
                         p_title = item_json.get("playlist_title") or item_json.get("playlist")
                         if p_title:
                             playlist_title = p_title
-                        
                         v_id = item_json.get("id") or _extract_video_id(item_json.get("url") or "")
                         v_url = f"https://www.youtube.com/watch?v={v_id}" if v_id else (item_json.get("url") or url)
                         dur_val = item_json.get("duration") or 0
                         dur_str = item_json.get("duration_string") or (f"{int(dur_val//60)}:{int(dur_val%60):02d}" if dur_val else "")
-                        
                         items.append({
                             "index": idx + 1,
                             "id": v_id,
@@ -993,9 +1418,36 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
                             "duration_str": dur_str,
                             "url": v_url
                         })
-                    except Exception:
-                        pass
-                
+                else:
+                    res = _run_ytdlp_with_fallbacks(["--flat-playlist", "--dump-json", "--no-warnings", "--playlist-end", "100", url])
+                    if res.returncode != 0:
+                        err_msg = res.stderr.strip() if res.stderr else f"Error fetching playlist info (exit code {res.returncode})"
+                        self._send_json({"error": err_msg}, status_code=500)
+                        return
+
+                    lines = [line.strip() for line in res.stdout.strip().split("\n") if line.strip()]
+                    for idx, line in enumerate(lines):
+                        try:
+                            item_json = json.loads(line)
+                            p_title = item_json.get("playlist_title") or item_json.get("playlist")
+                            if p_title:
+                                playlist_title = p_title
+
+                            v_id = item_json.get("id") or _extract_video_id(item_json.get("url") or "")
+                            v_url = f"https://www.youtube.com/watch?v={v_id}" if v_id else (item_json.get("url") or url)
+                            dur_val = item_json.get("duration") or 0
+                            dur_str = item_json.get("duration_string") or (f"{int(dur_val//60)}:{int(dur_val%60):02d}" if dur_val else "")
+
+                            items.append({
+                                "index": idx + 1,
+                                "id": v_id,
+                                "title": item_json.get("title") or f"Video {idx + 1}",
+                                "duration_str": dur_str,
+                                "url": v_url
+                            })
+                        except Exception:
+                            pass
+
                 self._send_json({
                     "status": "ok",
                     "playlist_title": playlist_title,
@@ -1023,7 +1475,7 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
                     with open(out_path, "wb") as f:
                         f.write(data)
                 else:
-                    stream_res = _run_ytdlp_cmd(["--no-warnings", "-g", "-f", "bestvideo/best", url])
+                    stream_res = _run_ytdlp_with_fallbacks(["--no-warnings", "-g", "-f", "bestvideo/best", url])
                     if stream_res.returncode != 0:
                         raise Exception(stream_res.stderr or "Error extracting stream URL")
                     stream_url = stream_res.stdout.strip().split("\n")[0]
@@ -1272,64 +1724,56 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
         else:
             self._send_json({"error": "Invalid POST path"}, status_code=404)
 
-def _run_download_task(job_id, body):
-    job = jobs[job_id]
-    url = job.get("url") or body.get("url", "")
-    out_dir = job.get("output_dir") or body.get("out_dir") or DEFAULT_DOWNLOAD_DIR
+def _build_download_cmd(body, out_dir, url, ext, fmt_type, is_anim_export, use_cookies=True, remote_ejs=False, player_clients=None):
+    """Build yt-dlp download command and optional ephemeral cookie file path."""
+    trim_a = body.get("trim_a") or body.get("trim_start")
+    trim_b = body.get("trim_b") or body.get("trim_end")
+    trim_ranges = body.get("trim_ranges", [])
+    split_chapters = body.get("split_chapters", False)
+    selected_chapters = body.get("chapters", [])
+    lufs_norm = body.get("lufs_norm", False)
+    audio_meta = body.get("audio_meta", False)
+
+    cmd = [YTDLP_BIN, "--no-warnings", "--newline", "--progress-template", "%(progress._percent_str)s"]
+
+    # Attach JS runtime for solving YouTube challenges (avoids 403 Forbidden)
+    js_args = get_js_runtime_args()
+    if js_args:
+        cmd.extend(js_args)
+
+    if remote_ejs:
+        cmd.extend(["--remote-components", "ejs:github"])
+
+    # Attach PO-Token if present in payload or global memory
+    po_token_val = body.get("po_token") or body.get("potoken")
+    if po_token_val:
+        update_po_token(po_token_val)
+    cur_po = _get_current_po_token()
+    youtube_args = []
+    if use_cookies and cur_po:
+        youtube_args.append(f"po_token=web+{cur_po}")
+    if player_clients:
+        youtube_args.append(f"player_client={player_clients}")
+    if youtube_args:
+        cmd.extend(["--extractor-args", f"youtube:{';'.join(youtube_args)}"])
+
+    # Playlist & Rate Throttling
+    is_playlist = bool(body.get("is_playlist", False))
+    if is_playlist:
+        sleep_val = body.get("sleep_interval", 3)
+        cmd.extend([
+            "--sleep-requests", "1.5",
+            "--sleep-interval", str(sleep_val),
+            "--max-sleep-interval", str(int(sleep_val) + 3)
+        ])
+    else:
+        cmd.append("--no-playlist")
+        v_id = _extract_video_id(url)
+        if v_id and "list=" in url:
+            url = f"https://www.youtube.com/watch?v={v_id}"
+
     temp_cookie_path = None
-    try:
-        fmt_type = body.get("type", "video") # "video" or "audio"
-        trim_a = body.get("trim_a") or body.get("trim_start")
-        trim_b = body.get("trim_b") or body.get("trim_end")
-        trim_ranges = body.get("trim_ranges", [])
-        split_chapters = body.get("split_chapters", False)
-        selected_chapters = body.get("chapters", [])
-        lufs_norm = body.get("lufs_norm", False)
-        audio_meta = body.get("audio_meta", False)
-
-        if fmt_type == "audio":
-            ext = (body.get("ext") or body.get("audio_format") or "mp3").lower()
-            valid_audio = ("best", "aac", "alac", "flac", "m4a", "mka", "mp3", "ogg", "opus", "vorbis", "wav")
-            if ext not in valid_audio:
-                ext = "mp3"
-        else:
-            ext = body.get("ext", "mp4").lower()
-
-        is_anim_export = ext in ("gif", "webp")
-        target_ext = ext
-        if is_anim_export:
-            ext = "mp4"
-
-        cmd = [YTDLP_BIN, "--no-warnings", "--newline", "--progress-template", "%(progress._percent_str)s"]
-
-        # Attach JS runtime for solving YouTube challenges (avoids 403 Forbidden)
-        js_args = get_js_runtime_args()
-        if js_args:
-            cmd.extend(js_args)
-
-        # Attach PO-Token if present in payload or global memory
-        po_token_val = body.get("po_token") or body.get("potoken")
-        if po_token_val:
-            update_po_token(po_token_val)
-        cur_po = _get_current_po_token()
-        if cur_po:
-            cmd.extend(["--extractor-args", f"youtube:po_token=web+{cur_po}"])
-
-        # Playlist & Rate Throttling
-        is_playlist = bool(body.get("is_playlist", False))
-        if is_playlist:
-            sleep_val = body.get("sleep_interval", 3)
-            cmd.extend([
-                "--sleep-requests", "1.5",
-                "--sleep-interval", str(sleep_val),
-                "--max-sleep-interval", str(int(sleep_val) + 3)
-            ])
-        else:
-            cmd.append("--no-playlist")
-            v_id = _extract_video_id(url)
-            if v_id and "list=" in url:
-                url = f"https://www.youtube.com/watch?v={v_id}"
-
+    if use_cookies:
         netscape_str = _get_current_netscape_cookies()
         browser_cookies = get_browser_cookies_args()
         if browser_cookies:
@@ -1344,108 +1788,160 @@ def _run_download_task(job_id, body):
             except Exception as e:
                 print(f"[YTDL] Error creating ephemeral cookie temp file for download: {e}")
 
-        if FFMPEG_BIN != "ffmpeg":
-            cmd.extend(["--ffmpeg-location", os.path.dirname(FFMPEG_BIN)])
+    if FFMPEG_BIN != "ffmpeg":
+        cmd.extend(["--ffmpeg-location", os.path.dirname(FFMPEG_BIN)])
 
-        # Chapters handling
-        if split_chapters:
-            cmd.append("--split-chapters")
-        elif selected_chapters:
-            for ch in selected_chapters:
-                if ch.get("start") is not None and ch.get("end") is not None:
-                    cmd.extend(["--download-sections", f"*{ch['start']}-{ch['end']}"])
+    # Chapters handling
+    if split_chapters:
+        cmd.append("--split-chapters")
+    elif selected_chapters:
+        for ch in selected_chapters:
+            if ch.get("start") is not None and ch.get("end") is not None:
+                cmd.extend(["--download-sections", f"*{ch['start']}-{ch['end']}"])
 
-        # Trimming arguments (Multi-cuts or single cut)
-        if not split_chapters and not selected_chapters:
-            if trim_ranges and len(trim_ranges) > 0:
-                for tr in trim_ranges:
-                    if isinstance(tr, dict) and tr.get("start") is not None and tr.get("end") is not None:
-                        cmd.extend(["--download-sections", f"*{tr['start']}-{tr['end']}"])
-                    elif isinstance(tr, str) and "-" in tr:
-                        cmd.extend(["--download-sections", f"*{tr}"])
-            elif trim_a is not None and trim_b is not None and (str(trim_a) != "0:00" or str(trim_b) != ""):
-                cmd.extend(["--download-sections", f"*{trim_a}-{trim_b}"])
+    # Trimming arguments (Multi-cuts or single cut)
+    if not split_chapters and not selected_chapters:
+        if trim_ranges and len(trim_ranges) > 0:
+            for tr in trim_ranges:
+                if isinstance(tr, dict) and tr.get("start") is not None and tr.get("end") is not None:
+                    cmd.extend(["--download-sections", f"*{tr['start']}-{tr['end']}"])
+                elif isinstance(tr, str) and "-" in tr:
+                    cmd.extend(["--download-sections", f"*{tr}"])
+        elif trim_a is not None and trim_b is not None and (str(trim_a) != "0:00" or str(trim_b) != ""):
+            cmd.extend(["--download-sections", f"*{trim_a}-{trim_b}"])
+
+    if fmt_type == "audio":
+        cmd.extend(["-f", "bestaudio/best", "-x", "--audio-format", ext])
+        audio_q = body.get("audio_quality") or body.get("quality")
+        if audio_q:
+            cmd.extend(["--audio-quality", str(audio_q).lower()])
+        postprocessor_args = []
+        if lufs_norm:
+            postprocessor_args.extend(["-af", "loudnorm=I=-14:LRA=11:TP=-1.5"])
+        if postprocessor_args:
+            cmd.extend(["--postprocessor-args", f"ffmpeg:{' '.join(postprocessor_args)}"])
+        if audio_meta:
+            cmd.extend(["--embed-metadata", "--embed-thumbnail"])
+    else:
+        # Video format combining
+        if is_anim_export:
+            cmd.extend(["-f", "bestvideo[height<=1080]/best"])
+        else:
+            fmt_id = str(body.get("format_id") or "")
+            quality = str(body.get("quality") or "1080p")
+            # Extract target height from quality field (e.g. "1080p" -> "1080")
+            target_h = quality.replace("p", "").strip() or "1080"
+            no_audio = bool(body.get("no_audio", False))
+            audio_track = body.get("audio_track")
+
+            has_real_fmt = fmt_id and not fmt_id.startswith("res:") and fmt_id not in ("", "undefined")
+
+            if no_audio:
+                # User explicitly opted out of audio
+                v_only_fmt = fmt_id.split("+")[0] if has_real_fmt else ""
+                if v_only_fmt:
+                    format_spec = f"{v_only_fmt}/bestvideo[height<={target_h}]/bestvideo"
+                else:
+                    format_spec = f"bestvideo[height<={target_h}]/bestvideo/best"
+            else:
+                # Default: Include sound. Merge requested video stream with audio stream.
+                a_spec = f"{audio_track}/bestaudio" if audio_track else "bestaudio"
+                if has_real_fmt:
+                    if "+" in fmt_id:
+                        # fmt_id already includes audio combination (e.g. "137+140")
+                        format_spec = f"{fmt_id}/bestvideo[height<={target_h}]+{a_spec}/bestvideo[height<={target_h}]+bestaudio/best"
+                    else:
+                        # fmt_id is video-only (e.g. "137") -> MUST append audio stream with +
+                        format_spec = f"{fmt_id}+{a_spec}/{fmt_id}+bestaudio/bestvideo[height<={target_h}]+{a_spec}/bestvideo[height<={target_h}]+bestaudio/best"
+                else:
+                    format_spec = f"bestvideo[height<={target_h}]+{a_spec}/bestvideo[height<={target_h}]+bestaudio/bestvideo[height<={target_h}]+best/best"
+
+            cmd.extend(["-f", format_spec, "--merge-output-format", ext])
+        if audio_meta:
+            cmd.extend(["--embed-metadata"])
+
+    out_template = os.path.join(out_dir, "%(title)s.temp_conv.%(ext)s" if is_anim_export else "%(title)s.%(ext)s")
+    cmd.extend(["-o", out_template, url])
+    return cmd, temp_cookie_path
+
+
+def _execute_download_subprocess(job, cmd, is_anim_export):
+    """Execute yt-dlp download subprocess and stream progress into job dict."""
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **_subprocess_kwargs)
+    job["process"] = process
+
+    last_lines = []
+    while True:
+        if job.get("cancelled") or job.get("status") == "cancelled":
+            break
+        line = process.stdout.readline()
+        if not line and process.poll() is not None:
+            break
+        if line:
+            line = line.strip()
+            last_lines.append(line)
+            if len(last_lines) > 20:
+                last_lines.pop(0)
+            if "%" in line:
+                try:
+                    clean_pct = line.replace("%", "").strip()
+                    pct_val = float(clean_pct)
+                    job["progress"] = pct_val if not is_anim_export else (pct_val * 0.7)
+                except:
+                    pass
+            for prefix in ("[download] Destination:", "[Merger] Merging formats into", "[ExtractAudio] Destination:"):
+                if prefix in line:
+                    fname = line.split(prefix)[-1].strip().strip('"').strip("'")
+                    if fname:
+                        job["filename"] = fname
+    return process.returncode, last_lines
+
+
+def _run_download_task(job_id, body):
+    job = jobs[job_id]
+    url = job.get("url") or body.get("url", "")
+    out_dir = job.get("output_dir") or body.get("out_dir") or DEFAULT_DOWNLOAD_DIR
+    try:
+        fmt_type = body.get("type", "video") # "video" or "audio"
 
         if fmt_type == "audio":
-            cmd.extend(["-f", "bestaudio/best", "-x", "--audio-format", ext])
-            audio_q = body.get("audio_quality") or body.get("quality")
-            if audio_q:
-                cmd.extend(["--audio-quality", str(audio_q).lower()])
-            postprocessor_args = []
-            if lufs_norm:
-                postprocessor_args.extend(["-af", "loudnorm=I=-14:LRA=11:TP=-1.5"])
-            if postprocessor_args:
-                cmd.extend(["--postprocessor-args", f"ffmpeg:{' '.join(postprocessor_args)}"])
-            if audio_meta:
-                cmd.extend(["--embed-metadata", "--embed-thumbnail"])
+            ext = (body.get("ext") or body.get("audio_format") or "mp3").lower()
+            valid_audio = ("best", "aac", "alac", "flac", "m4a", "mka", "mp3", "ogg", "opus", "vorbis", "wav")
+            if ext not in valid_audio:
+                ext = "mp3"
         else:
-            # Video format combining
-            if is_anim_export:
-                cmd.extend(["-f", "bestvideo[height<=1080]/best"])
-            else:
-                fmt_id = str(body.get("format_id") or "")
-                quality = str(body.get("quality") or "1080p")
-                # Extract target height from quality field (e.g. "1080p" -> "1080")
-                target_h = quality.replace("p", "").strip() or "1080"
-                no_audio = bool(body.get("no_audio", False))
-                audio_track = body.get("audio_track")
+            ext = body.get("ext", "mp4").lower()
 
-                has_real_fmt = fmt_id and not fmt_id.startswith("res:") and fmt_id not in ("", "undefined")
+        is_anim_export = ext in ("gif", "webp")
+        target_ext = ext
+        if is_anim_export:
+            ext = "mp4"
 
-                if no_audio:
-                    # User explicitly opted out of audio
-                    v_only_fmt = fmt_id.split("+")[0] if has_real_fmt else ""
-                    if v_only_fmt:
-                        format_spec = f"{v_only_fmt}/bestvideo[height<={target_h}]/bestvideo"
-                    else:
-                        format_spec = f"bestvideo[height<={target_h}]/bestvideo/best"
-                else:
-                    # Default: Include sound. Merge requested video stream with audio stream.
-                    a_spec = f"{audio_track}/bestaudio" if audio_track else "bestaudio"
-                    if has_real_fmt:
-                        if "+" in fmt_id:
-                            # fmt_id already includes audio combination (e.g. "137+140")
-                            format_spec = f"{fmt_id}/bestvideo[height<={target_h}]+{a_spec}/bestvideo[height<={target_h}]+bestaudio/best"
-                        else:
-                            # fmt_id is video-only (e.g. "137") -> MUST append audio stream with +
-                            format_spec = f"{fmt_id}+{a_spec}/{fmt_id}+bestaudio/bestvideo[height<={target_h}]+{a_spec}/bestvideo[height<={target_h}]+bestaudio/best"
-                    else:
-                        format_spec = f"bestvideo[height<={target_h}]+{a_spec}/bestvideo[height<={target_h}]+bestaudio/bestvideo[height<={target_h}]+best/best"
+        strategies = [
+            {"use_cookies": True, "remote_ejs": False, "player_clients": None},
+            {"use_cookies": True, "remote_ejs": True, "player_clients": None},
+            {"use_cookies": False, "remote_ejs": True, "player_clients": "android_vr,android,ios,mweb,web"},
+        ]
 
-                cmd.extend(["-f", format_spec, "--merge-output-format", ext])
-            if audio_meta:
-                cmd.extend(["--embed-metadata"])
-
-        out_template = os.path.join(out_dir, "%(title)s.temp_conv.%(ext)s" if is_anim_export else "%(title)s.%(ext)s")
-        cmd.extend(["-o", out_template, url])
-
-        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **_subprocess_kwargs)
-        job["process"] = process
-
+        returncode = 1
         last_lines = []
-        while True:
+        for strat in strategies:
             if job.get("cancelled") or job.get("status") == "cancelled":
                 break
-            line = process.stdout.readline()
-            if not line and process.poll() is not None:
-                break
-            if line:
-                line = line.strip()
-                last_lines.append(line)
-                if len(last_lines) > 20:
-                    last_lines.pop(0)
-                if "%" in line:
+            temp_cookie_path = None
+            try:
+                cmd, temp_cookie_path = _build_download_cmd(
+                    body, out_dir, url, ext, fmt_type, is_anim_export, **strat
+                )
+                returncode, last_lines = _execute_download_subprocess(job, cmd, is_anim_export)
+            finally:
+                if temp_cookie_path and os.path.exists(temp_cookie_path):
                     try:
-                        clean_pct = line.replace("%", "").strip()
-                        pct_val = float(clean_pct)
-                        job["progress"] = pct_val if not is_anim_export else (pct_val * 0.7)
-                    except:
+                        os.remove(temp_cookie_path)
+                    except Exception:
                         pass
-                for prefix in ("[download] Destination:", "[Merger] Merging formats into", "[ExtractAudio] Destination:"):
-                    if prefix in line:
-                        fname = line.split(prefix)[-1].strip().strip('"').strip("'")
-                        if fname:
-                            job["filename"] = fname
+            if returncode == 0 or job.get("cancelled") or job.get("status") == "cancelled":
+                break
 
         if job.get("cancelled") or job.get("status") == "cancelled":
             job["status"] = "cancelled"
@@ -1464,7 +1960,7 @@ def _run_download_task(job_id, body):
                 _save_history()
             return
 
-        if process.returncode == 0:
+        if returncode == 0:
             if is_anim_export and job.get("filename") and os.path.exists(job["filename"]):
                 temp_mp4 = job["filename"]
                 final_path = temp_mp4.replace(".temp_conv.mp4", f".{target_ext}")
@@ -1507,12 +2003,6 @@ def _run_download_task(job_id, body):
         job["error"] = str(e)
         with history_lock:
             _save_history()
-    finally:
-        if temp_cookie_path and os.path.exists(temp_cookie_path):
-            try:
-                os.remove(temp_cookie_path)
-            except Exception:
-                pass
 
 def _download_worker():
     while True:
@@ -1539,9 +2029,21 @@ def _download_worker():
             download_queue.task_done()
 
 _worker_thread = threading.Thread(target=_download_worker, daemon=True)
-_worker_thread.start()
 
 def main():
+    if len(sys.argv) >= 4 and sys.argv[1] == "--pick-folder":
+        initial_arg = sys.argv[2]
+        out_file = sys.argv[3]
+        picked = _pick_folder_tk_main(initial_arg)
+        if picked:
+            try:
+                with open(out_file, "w", encoding="utf-8") as wf:
+                    wf.write(picked)
+            except Exception:
+                pass
+        sys.exit(0)
+
+    _worker_thread.start()
     print(f"=========================================================")
     print(f"  YT Media Downloader Companion Server v{VERSION}")
     print(f"  Running on: {platform.system()} ({platform.machine()})")

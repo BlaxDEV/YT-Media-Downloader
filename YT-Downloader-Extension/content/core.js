@@ -10,7 +10,7 @@ window.YTDL.storage = typeof browser !== "undefined" ? browser.storage : chrome.
 
 // ─── Constants ────────────────────────────────────────────
 window.YTDL.SERVER_URL = "http://127.0.0.1:19836";
-window.YTDL.CURRENT_VERSION = (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.()?.version) || "1.3.2";
+window.YTDL.CURRENT_VERSION = (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.()?.version) || "1.3.3";
 
 // ─── State ────────────────────────────────────────────────
 window.YTDL.state = {

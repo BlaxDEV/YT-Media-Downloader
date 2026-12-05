@@ -334,7 +334,7 @@ window.YTDL.panel = {
               </button>
               <div id="ytdl-update-cfg-status" style="font-size: 11px; color: #888; display: none;"></div>
             </div>
-            <div class="ytdl-version" id="ytdl-version-display" style="margin-top:8px;font-size:11px;color:#666;text-align:center;">v1.3.2</div>
+            <div class="ytdl-version" id="ytdl-version-display" style="margin-top:8px;font-size:11px;color:#666;text-align:center;">v1.3.3</div>
           </div>
         </div>
       </div>
@@ -391,7 +391,7 @@ window.YTDL.panel = {
           </div>
           <div class="ytdl-modal-body" style="padding: 10px 4px;">
             <div id="ytdl-update-version-text" style="font-size: 13px; color: #eee; margin-bottom: 8px; line-height: 1.4;">
-              Está disponible la versión <strong id="ytdl-update-new-ver" style="color: #4cd162;">v1.3.2</strong> para su descarga.
+              Está disponible la versión <strong id="ytdl-update-new-ver" style="color: #4cd162;">v1.3.3</strong> para su descarga.
             </div>
             <div id="ytdl-update-notes-container" style="display:none; max-height: 110px; overflow-y: auto; background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 8px 10px; font-size: 11px; color: #aaa; margin-bottom: 10px; line-height: 1.4; white-space: pre-line;"></div>
             <div id="ytdl-update-progress-wrap" style="display:none; margin-bottom: 8px;">
