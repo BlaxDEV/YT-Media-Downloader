@@ -53,5 +53,40 @@ browserAPI.runtime.onMessage.addListener((request, sender, sendResponse) => {
     getSanitizedYtCookies().then(sendResponse);
     return true; // Keep channel open for async response
   }
+
+  if (request.action === "proxy_fetch") {
+    const targetUrl = request.url || "";
+    if (!targetUrl.startsWith("http://127.0.0.1:19836/")) {
+      sendResponse({ ok: false, error: "Blocked non-companion URL" });
+      return false;
+    }
+    (async () => {
+      try {
+        const controller = new AbortController();
+        const timeoutMs = request.timeoutMs || 120000;
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const fetchOpts = {
+          method: request.method || "GET",
+          signal: controller.signal
+        };
+        if (request.headers) fetchOpts.headers = request.headers;
+        if (request.body !== undefined) fetchOpts.body = request.body;
+
+        const resp = await fetch(targetUrl, fetchOpts);
+        clearTimeout(timer);
+        const text = await resp.text();
+        let data = null;
+        try {
+          data = JSON.parse(text);
+        } catch (e) {
+          data = { error: text || `HTTP ${resp.status}` };
+        }
+        sendResponse({ ok: true, status: resp.status, data });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || "Fetch failed" });
+      }
+    })();
+    return true;
+  }
 });
 

@@ -1,12 +1,12 @@
 [Setup]
 AppId=YT Downloader
 AppName=YT Media Downloader Companion
-AppVersion=1.3.3
+AppVersion=1.3.4
 AppPublisher=BlaxDEV
 AppPublisherURL=https://github.com/BlaxDEV
 DefaultDirName={localappdata}\YT-Downloader
 DefaultGroupName=YT-Downloader
-OutputBaseFilename=Setup_YT_Downloader-Win-v1.3.3
+OutputBaseFilename=Setup_YT_Downloader-Win-v1.3.4
 OutputDir=..\Output
 Compression=lzma2
 SolidCompression=yes

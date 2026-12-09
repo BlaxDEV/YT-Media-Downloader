@@ -68,18 +68,9 @@ window.YTDL.download = {
       body.quality = resText;
       if (fmtId) body.format_id = fmtId;
 
-      const videoFormats = window.YTDL.state.formatsData?.formats?.filter(f => f.type === "video" && f.resolution && f.resolution !== "unknown") || [];
-      const audioFormats = window.YTDL.state.formatsData?.formats?.filter(f => f.type === "audio") || [];
-      const selectedFmt = videoFormats.find(f => f.format_id === fmtId);
-
       const includeAudio = panel.querySelector("#ytdl-v-include-audio")?.checked !== false;
       if (!includeAudio) {
         body.no_audio = true;
-      } else if (fmtId && !fmtId.startsWith("res:") && audioFormats.length > 0) {
-        const bestAudio = audioFormats.find(f => f.ext === "m4a") || audioFormats[0];
-        if (bestAudio?.format_id) {
-          body.format_id = `${fmtId}+${bestAudio.format_id}`;
-        }
       }
 
       const dur = window.YTDL.state.videoInfo?.duration || window.YTDL.preview?.getYouTubeVideo()?.duration || 600;

@@ -10,7 +10,7 @@ window.YTDL.storage = typeof browser !== "undefined" ? browser.storage : chrome.
 
 // ─── Constants ────────────────────────────────────────────
 window.YTDL.SERVER_URL = "http://127.0.0.1:19836";
-window.YTDL.CURRENT_VERSION = (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.()?.version) || "1.3.3";
+window.YTDL.CURRENT_VERSION = (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.()?.version) || "1.3.4";
 
 // ─── State ────────────────────────────────────────────────
 window.YTDL.state = {
@@ -136,23 +136,72 @@ window.YTDL.utils = {
     return null;
   },
 
-  async serverRequest(path, retries = 3) {
+  async _fetchCompanion(path, fetchOptions = {}, retries = 2, timeoutMs = 120000) {
+    const url = `${window.YTDL.SERVER_URL}${path}`;
+    const browserAPI = typeof chrome !== "undefined" ? chrome : (typeof browser !== "undefined" ? browser : null);
+
     for (let i = 0; i < retries; i++) {
-      try {
-        const resp = await fetch(`${window.YTDL.SERVER_URL}${path}`);
-        const resJson = await resp.json();
-        if (resJson && resJson.version && resJson.version !== window.YTDL.CURRENT_VERSION) {
+      let resJson = null;
+
+      // 1. Proxy via extension background/service worker to bypass Edge/Chrome PNA & HTTPS->HTTP blocks
+      if (browserAPI?.runtime?.sendMessage) {
+        try {
+          const bgRes = await new Promise((resolve) => {
+            let settled = false;
+            const timer = setTimeout(() => {
+              if (!settled) { settled = true; resolve(null); }
+            }, timeoutMs + 2000);
+            browserAPI.runtime.sendMessage({
+              action: "proxy_fetch",
+              url,
+              method: fetchOptions.method || "GET",
+              headers: fetchOptions.headers,
+              body: fetchOptions.body,
+              timeoutMs
+            }, (res) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              if (browserAPI.runtime.lastError) {
+                resolve(null);
+              } else {
+                resolve(res || null);
+              }
+            });
+          });
+          if (bgRes && bgRes.ok && bgRes.data) {
+            resJson = bgRes.data;
+          }
+        } catch (e) {}
+      }
+
+      // 2. Fallback to direct fetch (requires Access-Control-Allow-Private-Network on companion)
+      if (!resJson) {
+        try {
+          const resp = await fetch(url, fetchOptions);
+          resJson = await resp.json();
+        } catch (e) {
+          resJson = null;
+        }
+      }
+
+      if (resJson) {
+        if (resJson.version && resJson.version !== window.YTDL.CURRENT_VERSION) {
           window.YTDL.state.companionOutdated = true;
           window.YTDL.state.companionVersion = resJson.version;
         }
         return resJson;
-      } catch (e) {
-        if (i < retries - 1) {
-          await new Promise(r => setTimeout(r, 1000));
-        }
+      }
+
+      if (i < retries - 1) {
+        await new Promise(r => setTimeout(r, 1000));
       }
     }
     return { error: "Servidor no disponible" };
+  },
+
+  async serverRequest(path, retries = 3) {
+    return window.YTDL.utils._fetchCompanion(path, { method: "GET" }, retries, 120000);
   },
 
   async serverPost(path, body = {}, retries = 2) {
@@ -164,26 +213,18 @@ window.YTDL.utils = {
       const po = window.YTDL.utils.getPoToken();
       if (po) body.po_token = po;
     }
-    for (let i = 0; i < retries; i++) {
-      try {
-        const resp = await fetch(`${window.YTDL.SERVER_URL}${path}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body)
-        });
-        const resJson = await resp.json();
-        if (resJson && resJson.version && resJson.version !== window.YTDL.CURRENT_VERSION) {
-          window.YTDL.state.companionOutdated = true;
-          window.YTDL.state.companionVersion = resJson.version;
-        }
-        return resJson;
-      } catch (e) {
-        if (i < retries - 1) {
-          await new Promise(r => setTimeout(r, 1000));
-        }
-      }
-    }
-    return { error: "Servidor no disponible" };
+    const timeoutMs = path === "/select_folder" ? 310000 : 120000;
+    const effectiveRetries = path === "/select_folder" ? 1 : retries;
+    return window.YTDL.utils._fetchCompanion(
+      path,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      },
+      effectiveRetries,
+      timeoutMs
+    );
   }
 };
 

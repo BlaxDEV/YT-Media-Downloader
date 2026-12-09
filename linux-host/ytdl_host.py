@@ -35,7 +35,7 @@ if sys.stderr is None:
 
 HOST = "127.0.0.1"
 PORT = 19836
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 
 # Determine base directory and tools path
 if getattr(sys, 'frozen', False):
@@ -287,41 +287,90 @@ def _extract_video_formats(info):
                     "type": "video"
                 })
 
-    # Also extract audio streams so extension can pair audio and display tracks
+    # Also extract audio streams so extension can pair audio and display tracks (original track sorted first)
+    audio_formats = []
     for fmt in info.get("formats", []):
         acodec = fmt.get("acodec", "")
         vcodec = fmt.get("vcodec", "none")
         if acodec and acodec != "none" and (vcodec == "none" or not fmt.get("height")):
             a_size = fmt.get("filesize") or fmt.get("filesize_approx") or 0
-            formats.append({
+            lang = fmt.get("language") or ""
+            lang_pref = fmt.get("language_preference")
+            if lang_pref is None:
+                lang_pref = -1
+            note_low = (fmt.get("format_note") or "").lower()
+            is_orig = bool(lang_pref >= 10 or "original" in note_low)
+            abr = fmt.get("abr") or fmt.get("tbr") or 0
+            audio_formats.append({
                 "format_id": fmt.get("format_id"),
                 "resolution": "audio only",
                 "ext": fmt.get("ext", "m4a"),
                 "filesize": a_size,
-                "type": "audio"
+                "type": "audio",
+                "lang": lang,
+                "language_preference": lang_pref,
+                "is_original": is_orig,
+                "abr": abr,
             })
+
+    audio_formats.sort(
+        key=lambda a: (
+            1 if a["is_original"] else 0,
+            a["language_preference"],
+            a["abr"],
+        ),
+        reverse=True,
+    )
+    formats.extend(audio_formats)
 
     return formats
 
 def _extract_audio_tracks(info):
-    tracks = []
-    seen = set()
+    best_by_key = {}
     for fmt in info.get("formats", []):
         acodec = fmt.get("acodec", "")
         vcodec = fmt.get("vcodec", "none")
         if acodec and acodec != "none" and (vcodec == "none" or not fmt.get("height")):
             fid = fmt.get("format_id")
-            if fid and fid not in seen:
-                seen.add(fid)
-                lang = fmt.get("language") or ""
-                note = fmt.get("format_note") or fmt.get("ext") or "Audio"
-                label = f"{note} ({lang})" if lang else f"{note}"
-                tracks.append({
+            if not fid:
+                continue
+            lang = fmt.get("language") or ""
+            ext = fmt.get("ext", "m4a")
+            note = fmt.get("format_note") or ext or "Audio"
+            note_low = note.lower()
+            lang_pref = fmt.get("language_preference")
+            if lang_pref is None:
+                lang_pref = -1
+            is_orig = bool(lang_pref >= 10 or "original" in note_low)
+            is_desc = "desc" in note_low or lang.endswith("-desc")
+            abr = fmt.get("abr") or fmt.get("tbr") or 0
+
+            # Deduplicate by (lang, is_descriptive, ext) keeping highest bitrate variant
+            dedup_key = (lang or fid, is_desc, ext) if lang else (fid, is_desc, ext)
+            prev = best_by_key.get(dedup_key)
+            if prev is None or abr > prev["abr"]:
+                abr_str = f"{int(round(abr))}k " if abr else ""
+                base_label = f"{note} ({lang})" if lang and lang.lower() not in note_low else note
+                label = f"{base_label} [{abr_str}{ext.upper()}]".strip()
+                best_by_key[dedup_key] = {
                     "format_id": fid,
                     "label": label,
                     "lang": lang,
-                    "ext": fmt.get("ext", "m4a")
-                })
+                    "ext": ext,
+                    "is_original": is_orig,
+                    "language_preference": lang_pref,
+                    "abr": abr,
+                }
+
+    tracks = sorted(
+        best_by_key.values(),
+        key=lambda t: (
+            1 if t["is_original"] else 0,
+            t["language_preference"],
+            t["abr"],
+        ),
+        reverse=True,
+    )
     return tracks
 
 DISCARD_COOKIES = {
@@ -1222,7 +1271,8 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
     def _send_cors_headers(self):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Access-Control-Request-Private-Network")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
 
     def _send_json(self, data, status_code=200):
         body = json.dumps(data).encode("utf-8")
@@ -1810,8 +1860,12 @@ def _build_download_cmd(body, out_dir, url, ext, fmt_type, is_anim_export, use_c
         elif trim_a is not None and trim_b is not None and (str(trim_a) != "0:00" or str(trim_b) != ""):
             cmd.extend(["--download-sections", f"*{trim_a}-{trim_b}"])
 
+    default_audio_spec = "bestaudio[language_preference>=10]/bestaudio[format_note*=original]/bestaudio[language_preference>=5]/bestaudio"
+    audio_track = body.get("audio_track")
+
     if fmt_type == "audio":
-        cmd.extend(["-f", "bestaudio/best", "-x", "--audio-format", ext])
+        audio_f_spec = f"{audio_track}/{default_audio_spec}/best" if audio_track else f"{default_audio_spec}/best"
+        cmd.extend(["-f", audio_f_spec, "-x", "--audio-format", ext])
         audio_q = body.get("audio_quality") or body.get("quality")
         if audio_q:
             cmd.extend(["--audio-quality", str(audio_q).lower()])
@@ -1832,7 +1886,6 @@ def _build_download_cmd(body, out_dir, url, ext, fmt_type, is_anim_export, use_c
             # Extract target height from quality field (e.g. "1080p" -> "1080")
             target_h = quality.replace("p", "").strip() or "1080"
             no_audio = bool(body.get("no_audio", False))
-            audio_track = body.get("audio_track")
 
             has_real_fmt = fmt_id and not fmt_id.startswith("res:") and fmt_id not in ("", "undefined")
 
@@ -1844,15 +1897,16 @@ def _build_download_cmd(body, out_dir, url, ext, fmt_type, is_anim_export, use_c
                 else:
                     format_spec = f"bestvideo[height<={target_h}]/bestvideo/best"
             else:
-                # Default: Include sound. Merge requested video stream with audio stream.
-                a_spec = f"{audio_track}/bestaudio" if audio_track else "bestaudio"
+                # Default: Include sound. Prefer selected audio_track or original audio stream.
+                a_spec = f"({audio_track}/{default_audio_spec})" if audio_track else f"({default_audio_spec})"
                 if has_real_fmt:
-                    if "+" in fmt_id:
+                    if "+" in fmt_id and not audio_track:
                         # fmt_id already includes audio combination (e.g. "137+140")
                         format_spec = f"{fmt_id}/bestvideo[height<={target_h}]+{a_spec}/bestvideo[height<={target_h}]+bestaudio/best"
                     else:
-                        # fmt_id is video-only (e.g. "137") -> MUST append audio stream with +
-                        format_spec = f"{fmt_id}+{a_spec}/{fmt_id}+bestaudio/bestvideo[height<={target_h}]+{a_spec}/bestvideo[height<={target_h}]+bestaudio/best"
+                        # fmt_id is video-only (e.g. "137") -> append selected/original audio stream with +
+                        v_only_fmt = fmt_id.split("+")[0]
+                        format_spec = f"{v_only_fmt}+{a_spec}/{v_only_fmt}+bestaudio/bestvideo[height<={target_h}]+{a_spec}/bestvideo[height<={target_h}]+bestaudio/best"
                 else:
                     format_spec = f"bestvideo[height<={target_h}]+{a_spec}/bestvideo[height<={target_h}]+bestaudio/bestvideo[height<={target_h}]+best/best"
 

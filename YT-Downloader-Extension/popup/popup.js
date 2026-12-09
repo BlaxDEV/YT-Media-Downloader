@@ -21,7 +21,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let currentLang = getBrowserLang();
 
   function formatLocalDate(lang) {
-    const releaseDate = new Date(2026, 11, 4); // December 4, 2026
+    const releaseDate = new Date(2026, 11, 8); // December 8, 2026
     const localeMap = {
       en: 'en-US',
       es: 'es-ES',
@@ -37,7 +37,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const loc = localeMap[lang] || navigator.language || 'en-US';
       return new Intl.DateTimeFormat(loc, { year: 'numeric', month: 'numeric', day: 'numeric' }).format(releaseDate);
     } catch (e) {
-      return "04/12/2026";
+      return "08/12/2026";
     }
   }
 
