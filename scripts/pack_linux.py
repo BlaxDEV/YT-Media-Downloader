@@ -1,7 +1,8 @@
+import io
 import os
 import tarfile
 
-VERSION = "1.3.4"
+VERSION = "1.3.5"
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LINUX_HOST_DIR = os.path.join(BASE_DIR, "linux-host")
 OUTPUT_DIR = os.path.join(BASE_DIR, "Output")
@@ -12,18 +13,20 @@ def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     print(f"Creating Linux release archive: {TAR_PATH}")
 
+    files = [
+        ("ytdl_host.py", "ytdl_host.py", 0o644),
+        ("install_linux.sh", "install.sh", 0o755),
+        ("yt-downloader.service", "systemd/yt-downloader.service", 0o644),
+        ("build_linux.sh", "build_linux.sh", 0o755),
+    ]
     with tarfile.open(TAR_PATH, "w:gz") as tar:
-        host_py = os.path.join(LINUX_HOST_DIR, "ytdl_host.py")
-        tar.add(host_py, arcname=f"{PACKAGE_NAME}/ytdl_host.py")
-        
-        install_sh = os.path.join(LINUX_HOST_DIR, "install_linux.sh")
-        tar.add(install_sh, arcname=f"{PACKAGE_NAME}/install.sh")
-        
-        service_file = os.path.join(LINUX_HOST_DIR, "yt-downloader.service")
-        tar.add(service_file, arcname=f"{PACKAGE_NAME}/systemd/yt-downloader.service")
-        
-        build_sh = os.path.join(LINUX_HOST_DIR, "build_linux.sh")
-        tar.add(build_sh, arcname=f"{PACKAGE_NAME}/build_linux.sh")
+        for source, destination, mode in files:
+            with open(os.path.join(LINUX_HOST_DIR, source), "rb") as file:
+                content = file.read().replace(b"\r\n", b"\n")
+            entry = tarfile.TarInfo(f"{PACKAGE_NAME}/{destination}")
+            entry.mode = mode
+            entry.size = len(content)
+            tar.addfile(entry, io.BytesIO(content))
 
     print(f"Successfully created: {TAR_PATH} ({os.path.getsize(TAR_PATH)} bytes)")
 

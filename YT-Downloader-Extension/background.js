@@ -61,10 +61,10 @@ browserAPI.runtime.onMessage.addListener((request, sender, sendResponse) => {
       return false;
     }
     (async () => {
+      const controller = new AbortController();
+      const timeoutMs = request.timeoutMs || 120000;
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const controller = new AbortController();
-        const timeoutMs = request.timeoutMs || 120000;
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
         const fetchOpts = {
           method: request.method || "GET",
           signal: controller.signal
@@ -73,7 +73,6 @@ browserAPI.runtime.onMessage.addListener((request, sender, sendResponse) => {
         if (request.body !== undefined) fetchOpts.body = request.body;
 
         const resp = await fetch(targetUrl, fetchOpts);
-        clearTimeout(timer);
         const text = await resp.text();
         let data = null;
         try {
@@ -84,6 +83,8 @@ browserAPI.runtime.onMessage.addListener((request, sender, sendResponse) => {
         sendResponse({ ok: true, status: resp.status, data });
       } catch (err) {
         sendResponse({ ok: false, error: err?.message || "Fetch failed" });
+      } finally {
+        clearTimeout(timer);
       }
     })();
     return true;

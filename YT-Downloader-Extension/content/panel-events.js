@@ -261,8 +261,6 @@ window.YTDL.panelEvents = {
 
     // Retry
     panel.querySelector("#ytdl-retry")?.addEventListener("click", () => {
-      panel.querySelector("#ytdl-server-err").style.display = "none";
-      panel.querySelector("#ytdl-loading").style.display = "flex";
       window.YTDL.videoData.loadVideoData();
     });
 

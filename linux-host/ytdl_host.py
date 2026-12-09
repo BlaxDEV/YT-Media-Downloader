@@ -18,6 +18,7 @@ import threading
 import subprocess
 import re
 import urllib.request
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from urllib.parse import urlparse, parse_qs
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
@@ -35,7 +36,7 @@ if sys.stderr is None:
 
 HOST = "127.0.0.1"
 PORT = 19836
-VERSION = "1.3.4"
+VERSION = "1.3.5"
 
 # Determine base directory and tools path
 if getattr(sys, 'frozen', False):
@@ -345,12 +346,14 @@ def _extract_audio_tracks(info):
             is_desc = "desc" in note_low or lang.endswith("-desc")
             abr = fmt.get("abr") or fmt.get("tbr") or 0
 
-            # Deduplicate by (lang, is_descriptive, ext) keeping highest bitrate variant
-            dedup_key = (lang or fid, is_desc, ext) if lang else (fid, is_desc, ext)
+            # Keep the best bitrate for each track type, including same-language originals and dubs.
+            dedup_key = (lang or fid, is_desc, ext, is_orig)
             prev = best_by_key.get(dedup_key)
             if prev is None or abr > prev["abr"]:
                 abr_str = f"{int(round(abr))}k " if abr else ""
                 base_label = f"{note} ({lang})" if lang and lang.lower() not in note_low else note
+                if is_orig and "original" not in note_low:
+                    base_label += " (original)"
                 label = f"{base_label} [{abr_str}{ext.upper()}]".strip()
                 best_by_key[dedup_key] = {
                     "format_id": fid,
@@ -759,7 +762,10 @@ def _run_ytdlp_with_fallbacks(args, timeout=None, player_clients_fallback="andro
     first_res = None
     last_res = None
     for strat in strategies:
-        res = _run_ytdlp_cmd(args, timeout=timeout, **strat)
+        try:
+            res = _run_ytdlp_cmd(args, timeout=timeout, **strat)
+        except subprocess.TimeoutExpired:
+            res = subprocess.CompletedProcess(args, 1, stdout="", stderr="yt-dlp attempt timed out")
         if first_res is None:
             first_res = res
         last_res = res
@@ -776,6 +782,11 @@ _INFO_CACHE_LOCK = threading.Lock()
 _INFLIGHT_EXTRACTIONS = {}
 _INFO_CACHE_TTL = 180.0
 _INFO_CACHE_MAX = 50
+_VIDEO_METADATA_TIMEOUT = 60.0
+
+
+class VideoMetadataTimeout(Exception):
+    pass
 
 
 class _QuietYtdlpLogger:
@@ -807,6 +818,7 @@ def _extract_info_inprocess_single(url, use_cookies=False, remote_ejs=False, pla
         "noplaylist": True,
         "logger": _QuietYtdlpLogger(),
         "skip_download": True,
+        "socket_timeout": 10,
     }
     js_dict = _get_js_runtime_dict()
     if js_dict:
@@ -855,13 +867,8 @@ def _extract_info_inprocess_single(url, use_cookies=False, remote_ejs=False, pla
                 pass
 
 
-def _extract_video_json_uncached(url):
+def _extract_video_json(target_url, deadline):
     """Extract raw yt-dlp info dict using fast in-process library first, with CLI fallback."""
-    target_url = url
-    vid = _extract_video_id(url)
-    if vid and "list=" in url:
-        target_url = f"https://www.youtube.com/watch?v={vid}"
-
     if _yt_dlp_lib is not None:
         # Cookieless first: ~1-2s faster and returns full 144p-4K format list without reading browser DB.
         # Falls back to browser cookies & remote EJS if auth/age-gate/solver requires them.
@@ -875,6 +882,8 @@ def _extract_video_json_uncached(url):
         best_info = None
         best_res_count = -1
         for strat in strategies:
+            if time.monotonic() >= deadline:
+                break
             info, err = _extract_info_inprocess_single(target_url, **strat)
             if info:
                 fmts = _extract_video_formats(info)
@@ -894,6 +903,7 @@ def _extract_video_json_uncached(url):
     # Fallback to external yt-dlp binary (when yt_dlp Python library is not installed)
     res = _run_ytdlp_with_fallbacks(
         ["--dump-json", "--no-warnings", "--no-playlist", target_url],
+        timeout=15,
         player_clients_fallback="android_vr,android,ios,mweb,web"
     )
     if res.returncode != 0 or not (res.stdout or "").strip():
@@ -902,44 +912,86 @@ def _extract_video_json_uncached(url):
     return json.loads(res.stdout), None
 
 
-def _get_or_extract_video_json(url):
-    """Share and cache yt-dlp info extraction across /info and /formats for instant quality loading."""
-    key = _canonical_video_key(url)
-    now = time.time()
+def _extract_video_json_uncached(url, deadline):
+    vid = _extract_video_id(url)
+    target_url = f"https://www.youtube.com/watch?v={vid}" if vid and "list=" in url else url
+    info, err = _extract_video_json(target_url, deadline)
+    if not info:
+        return info, err
+
+    formats = _extract_video_formats(info)
+    if len({f["resolution"] for f in formats}) > 1:
+        return info, None
+
+    # Try the extra format lookup within the same deadline as the primary extraction.
+    remaining = deadline - time.monotonic()
+    if remaining <= 1:
+        return info, None
+
+    try:
+        retry = _run_ytdlp_cmd(
+            ["--dump-json", "--no-warnings", "--no-playlist", target_url],
+            timeout=min(10, remaining - 1),
+            use_cookies=False,
+            remote_ejs=True,
+            player_clients="android_vr,android,ios,mweb,web",
+        )
+        if retry.returncode == 0 and retry.stdout.strip():
+            retry_info = json.loads(retry.stdout)
+            if len(_extract_video_formats(retry_info)) > len(formats):
+                return retry_info, None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
+    return info, None
+
+
+def _run_video_extraction(key, url, deadline, result):
+    try:
+        info, err = _extract_video_json_uncached(url, deadline)
+    except Exception as exc:
+        info, err = None, str(exc) or "Failed to fetch video metadata"
 
     with _INFO_CACHE_LOCK:
+        finished_at = time.monotonic()
+        if finished_at >= deadline:
+            result.set_exception(VideoMetadataTimeout())
+        else:
+            if info and not err:
+                if len(_INFO_CACHE) >= _INFO_CACHE_MAX:
+                    oldest_key = min(_INFO_CACHE, key=lambda k: _INFO_CACHE[k]["ts"])
+                    _INFO_CACHE.pop(oldest_key, None)
+                _INFO_CACHE[key] = {"ts": finished_at, "info": info}
+            result.set_result((info, err))
+        _INFLIGHT_EXTRACTIONS.pop(key)
+
+
+def _get_or_extract_video_json(url):
+    """Give /info and /formats the same extraction result and deadline."""
+    key = _canonical_video_key(url)
+    with _INFO_CACHE_LOCK:
+        now = time.monotonic()
         cached = _INFO_CACHE.get(key)
-        if cached and (now - cached["ts"] < _INFO_CACHE_TTL):
+        if cached and now - cached["ts"] < _INFO_CACHE_TTL:
             return cached["info"], None
 
         inflight = _INFLIGHT_EXTRACTIONS.get(key)
         if inflight is None:
-            inflight = {"event": threading.Event(), "info": None, "error": None}
-            _INFLIGHT_EXTRACTIONS[key] = inflight
-            is_owner = True
+            result = Future()
+            deadline = now + _VIDEO_METADATA_TIMEOUT
+            worker = threading.Thread(target=_run_video_extraction, args=(key, url, deadline, result), daemon=True)
+            _INFLIGHT_EXTRACTIONS[key] = (deadline, result)
+            try:
+                worker.start()
+            except Exception:
+                _INFLIGHT_EXTRACTIONS.pop(key)
+                raise
         else:
-            is_owner = False
-
-    if not is_owner:
-        inflight["event"].wait(timeout=60)
-        return inflight["info"], inflight["error"]
+            deadline, result = inflight
 
     try:
-        info, err = _extract_video_json_uncached(url)
-        inflight["info"] = info
-        inflight["error"] = err
-        if info and not err:
-            with _INFO_CACHE_LOCK:
-                if len(_INFO_CACHE) >= _INFO_CACHE_MAX:
-                    oldest_key = min(_INFO_CACHE.keys(), key=lambda k: _INFO_CACHE[k]["ts"])
-                    _INFO_CACHE.pop(oldest_key, None)
-                _INFO_CACHE[key] = {"ts": time.time(), "info": info}
-        return info, err
-    finally:
-        inflight["event"].set()
-        with _INFO_CACHE_LOCK:
-            if _INFLIGHT_EXTRACTIONS.get(key) is inflight:
-                _INFLIGHT_EXTRACTIONS.pop(key, None)
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except FutureTimeoutError:
+        raise VideoMetadataTimeout() from None
 
 
 def _fetch_video_info(url):
@@ -969,25 +1021,8 @@ def _fetch_video_formats(url):
     info, err_msg = _get_or_extract_video_json(url)
     if err_msg or not info:
         return None, err_msg or "Failed to fetch video formats"
-    formats = _extract_video_formats(info)
-
-    # Fallback: if single resolution returned, retry with multi-client player_client (cookieless + remote EJS)
-    if len(set(f["resolution"] for f in formats)) <= 1:
-        retry_res = _run_ytdlp_cmd(
-            ["--dump-json", "--no-warnings", "--no-playlist", url],
-            use_cookies=False,
-            remote_ejs=True,
-            player_clients="android_vr,android,ios,mweb,web"
-        )
-        if retry_res.returncode == 0 and retry_res.stdout.strip():
-            retry_info = json.loads(retry_res.stdout)
-            retry_formats = _extract_video_formats(retry_info)
-            if len(retry_formats) > len(formats):
-                formats = retry_formats
-                info = retry_info
-
     return {
-        "formats": formats,
+        "formats": _extract_video_formats(info),
         "title": info.get("title", "Video"),
         "subtitles": list((info.get("subtitles") or {}).keys()),
         "automatic_captions": list((info.get("automatic_captions") or {}).keys()),
@@ -1288,6 +1323,26 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
         self._send_cors_headers()
         self.end_headers()
 
+    def _send_video_metadata(self, url, fetch):
+        if not url:
+            self._send_json({"error": "URL is required"}, status_code=400)
+            return
+        try:
+            data, error = fetch(url)
+        except VideoMetadataTimeout:
+            self._send_json({
+                "error": "Video metadata lookup timed out",
+                "code": "metadata_timeout",
+            }, status_code=504)
+            return
+        except Exception as exc:
+            data, error = None, str(exc) or "Failed to fetch video metadata"
+
+        if error:
+            self._send_json({"error": error}, status_code=500)
+        else:
+            self._send_json(data)
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
@@ -1320,32 +1375,10 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"downloads": history_data, "history": history_data})
 
         elif path == "/info":
-            url = query.get("url", [""])[0]
-            if not url:
-                self._send_json({"error": "URL is required"}, status_code=400)
-                return
-            try:
-                data, err_msg = _fetch_video_info(url)
-                if err_msg:
-                    self._send_json({"error": err_msg}, status_code=500)
-                    return
-                self._send_json(data)
-            except Exception as e:
-                self._send_json({"error": f"Error fetching video info: {str(e)}"}, status_code=500)
+            self._send_video_metadata(query.get("url", [""])[0], _fetch_video_info)
 
         elif path == "/formats":
-            url = query.get("url", [""])[0]
-            if not url:
-                self._send_json({"error": "URL is required"}, status_code=400)
-                return
-            try:
-                data, err_msg = _fetch_video_formats(url)
-                if err_msg:
-                    self._send_json({"error": err_msg}, status_code=500)
-                    return
-                self._send_json(data)
-            except Exception as e:
-                self._send_json({"error": f"Error fetching formats: {str(e)}"}, status_code=500)
+            self._send_video_metadata(query.get("url", [""])[0], _fetch_video_formats)
 
         elif path == "/check_update":
             force = query.get("force", ["false"])[0] == "true"
@@ -1397,32 +1430,10 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"status": "ok", "has_potoken": bool(_get_current_po_token())})
 
         elif path == "/info":
-            url = body.get("url")
-            if not url:
-                self._send_json({"error": "URL is required"}, status_code=400)
-                return
-            try:
-                data, err_msg = _fetch_video_info(url)
-                if err_msg:
-                    self._send_json({"error": err_msg}, status_code=500)
-                    return
-                self._send_json(data)
-            except Exception as e:
-                self._send_json({"error": f"Error fetching video info: {str(e)}"}, status_code=500)
+            self._send_video_metadata(body.get("url"), _fetch_video_info)
 
         elif path == "/formats":
-            url = body.get("url")
-            if not url:
-                self._send_json({"error": "URL is required"}, status_code=400)
-                return
-            try:
-                data, err_msg = _fetch_video_formats(url)
-                if err_msg:
-                    self._send_json({"error": err_msg}, status_code=500)
-                    return
-                self._send_json(data)
-            except Exception as e:
-                self._send_json({"error": f"Error fetching formats: {str(e)}"}, status_code=500)
+            self._send_video_metadata(body.get("url"), _fetch_video_formats)
 
         elif path == "/playlist_info":
             url = body.get("url")

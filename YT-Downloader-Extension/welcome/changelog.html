@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>YT Media Downloader - What's New in v1.3.4</title>
+  <title>YT Media Downloader - What's New in v1.3.5</title>
   <link rel="stylesheet" href="welcome.css">
   <style>
     .changelog-grid {
@@ -161,8 +161,8 @@
           <svg viewBox="0 0 24 24" width="40" height="40" fill="#ff2a2a"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
         </div>
         <div class="header-titles">
-          <h1 id="cl-title">YT Media Downloader — Release v1.3.4</h1>
-          <p class="welcome-subtitle" id="cl-subtitle">What's new in v1.3.4 across the Extension and Companion Server.</p>
+          <h1 id="cl-title">YT Media Downloader — Release v1.3.5</h1>
+          <p class="welcome-subtitle" id="cl-subtitle">Fixed stalled quality loading in the extension and companion.</p>
           <div class="creator-badge">
             <span id="i18n-subtitleCreator">created by BlaxDEV</span>
           </div>
@@ -192,14 +192,12 @@
         <div class="changelog-card-header">
           <div class="changelog-card-icon">🎬</div>
           <div>
-            <h2 id="cl-ext-title">Compatibility, Speed & Audio Fixes (v1.3.4)</h2>
+            <h2 id="cl-ext-title">Compatibility, Speed & Audio Fixes (v1.3.5)</h2>
           </div>
         </div>
         <ul class="changelog-list">
-          <li><strong id="cl-ext-item1-t">Original & Multi-Language Audio Fix:</strong> <span id="cl-ext-item1-d">Respects your selected multi-language audio track in both Video and Audio downloads and stops overriding tracks with the first dubbed stream.</span></li>
-          <li><strong id="cl-ext-item2-t">Edge & Chromium Local Server Proxy:</strong> <span id="cl-ext-item2-d">Routes companion requests through the extension background service worker to prevent false "Local server not ready" errors caused by Private Network Access blocks.</span></li>
-          <li><strong id="cl-ext-item3-t">Faster Quality & Playlist Loading:</strong> <span id="cl-ext-item3-d">Fires /info and /formats concurrently and loads playlist metadata in the background without blocking quality buttons.</span></li>
-          <li><strong id="cl-ext-item4-t">Accurate Error Diagnostics:</strong> <span id="cl-ext-item4-d">Displays actual extraction error messages from the companion server instead of misreporting it as offline when /info fails.</span></li>
+          <li><strong id="cl-ext-item1-t">Loading timeout and retry.</strong> <span id="cl-ext-item1-d">When quality loading fails, both tabs stop loading and offer Retry.</span></li>
+          <li><strong id="cl-ext-item2-t">Video navigation.</strong> <span id="cl-ext-item2-d">Late responses from a previous video are ignored.</span></li>
         </ul>
       </div>
 
@@ -208,15 +206,14 @@
         <div class="changelog-card-header">
           <div class="changelog-card-icon">🖥️</div>
           <div>
-            <h2 id="cl-srv-title">Companion Server & Engine (v1.3.4)</h2>
-            <span class="changelog-sub-badge" id="cl-srv-subtitle">Companion Server v1.3.4 Update Available!</span>
+            <h2 id="cl-srv-title">Companion Server & Engine (v1.3.5)</h2>
+            <span class="changelog-sub-badge" id="cl-srv-subtitle">Companion Server v1.3.5 Update Available!</span>
           </div>
         </div>
         <ul class="changelog-list">
-          <li><strong id="cl-srv-item1-t">YouTube JS / EJS Engine (yt-dlp 2026.11.23):</strong> <span id="cl-srv-item1-d">Resolves player JS challenge failures with automatic ejs:github remote fallback and cookieless multi-client recovery.</span></li>
-          <li><strong id="cl-srv-item2-t">Original Audio Preferred by Default:</strong> <span id="cl-srv-item2-d">Prioritizes original audio tracks over AI auto-dubbed tracks across video and audio downloads, with sorted track lists.</span></li>
-          <li><strong id="cl-srv-item3-t">In-Process Engine & Shared RAM Cache:</strong> <span id="cl-srv-item3-d">Runs yt_dlp in-process with shared caching and deduplication between /info and /formats for up to 5x faster quality loading.</span></li>
-          <li><strong id="cl-srv-item4-t">Modern Folder Picker & PNA Headers:</strong> <span id="cl-srv-item4-d">Uses TopMost Windows Explorer IFileOpenDialog with clean cancellation and sends Access-Control-Allow-Private-Network: true.</span></li>
+          <li><strong id="cl-srv-item1-t">One lookup per video.</strong> <span id="cl-srv-item1-d">Video information and available formats share one extraction.</span></li>
+          <li><strong id="cl-srv-item2-t">Shared timeout.</strong> <span id="cl-srv-item2-d">Both endpoints report a timeout after 60 seconds.</span></li>
+          <li><strong id="cl-srv-item3-t">Original audio in the track menu.</strong> <span id="cl-srv-item3-d">The original and a dub in the same language remain selectable even when the dubbed track has a higher bitrate.</span></li>
         </ul>
       </div>
     </div>
@@ -240,7 +237,7 @@
 
     <!-- Footer -->
     <footer class="welcome-footer">
-      <p><span id="i18n-footerCreator">created by BlaxDEV</span> | YT Media Downloader Extension v1.3.4</p>
+      <p><span id="i18n-footerCreator">created by BlaxDEV</span> | YT Media Downloader Extension v1.3.5</p>
     </footer>
   </div>
 

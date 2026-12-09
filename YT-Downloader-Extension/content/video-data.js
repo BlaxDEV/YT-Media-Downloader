@@ -8,6 +8,8 @@ window.YTDL = window.YTDL || {};
 window.YTDL.videoData = {
   // ─── Load Video Data ────────────────────────────────────────
   async loadVideoData() {
+    const panel = document.getElementById("ytdl-popup-panel");
+    if (!panel) return;
     const currentUrl = window.location.href;
     
     // Check if we already have the data for this URL
@@ -30,92 +32,80 @@ window.YTDL.videoData = {
       window.YTDL.state.formatsData = null;
       window.YTDL.state.videoInfo = null;
 
-      const panel = document.getElementById("ytdl-popup-panel");
-      if (panel) {
-        if (window.YTDL?.panelEvents?.updatePlaylistBreakdown) {
-          window.YTDL.panelEvents.updatePlaylistBreakdown(panel, "v");
-          window.YTDL.panelEvents.updatePlaylistBreakdown(panel, "a");
-        }
-        if (window.YTDL?.panelEvents?.updateChaptersBreakdown) {
-          window.YTDL.panelEvents.updateChaptersBreakdown(panel, "v");
-          window.YTDL.panelEvents.updateChaptersBreakdown(panel, "a");
-        }
-        if (window.YTDL?.panelI18n?.updateDownloadButtons) {
-          window.YTDL.panelI18n.updateDownloadButtons(panel);
-        }
+      if (window.YTDL?.panelEvents?.updatePlaylistBreakdown) {
+        window.YTDL.panelEvents.updatePlaylistBreakdown(panel, "v");
+        window.YTDL.panelEvents.updatePlaylistBreakdown(panel, "a");
       }
+      if (window.YTDL?.panelEvents?.updateChaptersBreakdown) {
+        window.YTDL.panelEvents.updateChaptersBreakdown(panel, "v");
+        window.YTDL.panelEvents.updateChaptersBreakdown(panel, "a");
+      }
+      window.YTDL.panelI18n?.updateDownloadButtons?.(panel);
     }
     
     window.YTDL.state.currentVideoUrl = currentUrl;
-    
-    const dlBtnInit = document.getElementById("ytdl-dl-video");
-    const dlAudioBtnInit = document.getElementById("ytdl-dl-audio");
-    if (dlBtnInit) dlBtnInit.disabled = true;
-    if (dlAudioBtnInit) dlAudioBtnInit.disabled = true;
+    const request = {};
+    this._loadRequest = request;
+    const isCurrentVideo = () => this._loadRequest === request && window.location.href === currentUrl;
+    const isCurrentPanel = () => isCurrentVideo() && document.getElementById("ytdl-popup-panel") === panel;
 
-    const loadEl = document.getElementById("ytdl-loading");
-    const loadAudioEl = document.getElementById("ytdl-a-loading");
-    const container = document.getElementById("ytdl-qualities");
-    if (loadEl) { 
-      loadEl.style.display = "flex"; 
-      loadEl.textContent = "";
-      const spinner = document.createElement("div");
-      spinner.className = "ytdl-spinner";
-      const span = document.createElement("span");
-      span.id = "i18n-loading";
-      span.textContent = "Cargando calidades...";
-      loadEl.append(spinner, span);
-    }
-    if (loadAudioEl) {
-      loadAudioEl.style.display = "flex";
-      loadAudioEl.textContent = "";
-      const spinnerA = document.createElement("div");
-      spinnerA.className = "ytdl-spinner";
-      const spanA = document.createElement("span");
-      spanA.textContent = "Cargando información...";
-      loadAudioEl.append(spinnerA, spanA);
-    }
-    if (container) container.textContent = "";
+    const downloadButtons = panel.querySelectorAll("#ytdl-dl-video, #ytdl-dl-audio");
+    const loading = panel.querySelectorAll("#ytdl-loading, #ytdl-a-loading");
+    const errorBox = panel.querySelector("#ytdl-server-err");
+    downloadButtons.forEach(button => { button.disabled = true; });
+    loading.forEach(spinner => { spinner.style.display = "flex"; });
+    errorBox.style.display = "none";
+    panel.querySelector("#ytdl-qualities").textContent = "";
 
-    const [info, data] = await Promise.all([
-      window.YTDL.serverPost("/info", { url: window.YTDL.state.currentVideoUrl }),
-      window.YTDL.serverPost("/formats", { url: window.YTDL.state.currentVideoUrl })
-    ]);
-    const errEl = document.getElementById("ytdl-server-err");
-    if (info.error) {
-      if (info.error === "Servidor no disponible") {
-        if (errEl) errEl.style.display = "flex";
-        if (loadEl) loadEl.style.display = "none";
+    let failure;
+    try {
+      const [info, data] = await Promise.all([
+        window.YTDL.serverPost("/info", { url: currentUrl }),
+        window.YTDL.serverPost("/formats", { url: currentUrl })
+      ]);
+      if (!isCurrentPanel()) return;
+      if (info?.error || data?.error) {
+        failure = info?.error ? info : data;
+      } else if (!info || !Array.isArray(data?.formats)) {
+        failure = {};
       } else {
-        if (errEl) errEl.style.display = "none";
-        if (loadEl) {
-          loadEl.textContent = "";
-          const errSpan = document.createElement("span");
-          errSpan.style.color = "#f44336";
-          errSpan.textContent = info.error;
-          loadEl.appendChild(errSpan);
-        }
+        window.YTDL.state.videoInfo = info;
+        window.YTDL.state.formatsData = data;
+        window.YTDL.state.playlistInfo = null;
+        this.renderQualities();
       }
-      return;
-    }
-    if (errEl) errEl.style.display = "none";
-
-    window.YTDL.state.videoInfo = info;
-
-    if (data.error) {
-      if (loadEl) { loadEl.textContent = ""; const errSpan = document.createElement("span"); errSpan.style.color = "#f44336"; errSpan.textContent = data.error; loadEl.appendChild(errSpan); }
-      return;
+    } catch (err) {
+      failure = {};
+      console.warn("[YTDL] Could not load video metadata:", err);
+    } finally {
+      if (isCurrentPanel()) loading.forEach(spinner => { spinner.style.display = "none"; });
     }
 
-    window.YTDL.state.formatsData = data;
-    window.YTDL.state.playlistInfo = null;
-
-    this.renderQualities();
+    if (!isCurrentPanel()) return;
+    if (failure) {
+      window.YTDL.state.videoInfo = null;
+      window.YTDL.state.formatsData = null;
+      downloadButtons.forEach(button => { button.disabled = true; });
+      const errorLabel = errorBox.querySelector("span");
+      const lang = window.YTDL.state.currentLang || window.YTDL.state.defaultSettings.defLang || "en";
+      let key = "";
+      if (failure.code === "metadata_timeout" || failure.code === "companion_timeout") {
+        key = "videoMetadataTimeout";
+      } else if (failure.error === "Servidor no disponible") {
+        key = "serverErr";
+      } else if (!failure.error) {
+        key = "errUnknown";
+      }
+      errorLabel.dataset.i18nKey = key;
+      errorLabel.textContent = key ? window.YTDL_I18N_get(lang, key) : failure.error;
+      errorBox.style.display = "flex";
+      return;
+    }
 
     // Load playlist metadata in the background so quality buttons render immediately
     if (currentUrl.includes("list=")) {
       window.YTDL.serverPost("/playlist_info", { url: currentUrl }).then((plData) => {
-        if (window.YTDL.state.currentVideoUrl !== currentUrl) return;
+        if (!isCurrentVideo()) return;
         if (plData && !plData.error && Array.isArray(plData.items)) {
           window.YTDL.state.playlistInfo = plData;
           const panel = document.getElementById("ytdl-popup-panel");
@@ -130,6 +120,7 @@ window.YTDL.videoData = {
   // ─── Render Qualities ───────────────────────────────────────
   renderQualities() {
     const container = document.getElementById("ytdl-qualities");
+    if (!container || !window.YTDL.state.formatsData) return;
     const loading = document.getElementById("ytdl-loading");
     const trimVideo = document.getElementById("ytdl-video-trim");
     const trimAudio = document.getElementById("ytdl-audio-trim");

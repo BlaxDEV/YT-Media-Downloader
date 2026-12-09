@@ -64,11 +64,20 @@ if [ ! -f "${BIN_PATH}" ]; then
             echo "❌ Error: python3 is required to compile ytdl_host.py."
             exit 1
         fi
-        if ! python3 -m pyinstaller --version &>/dev/null && ! command -v pyinstaller &>/dev/null; then
-            echo "📦 Installing pyinstaller via pip..."
-            python3 -m pip install --user pyinstaller
+        build_python=python3
+        if ! "$build_python" -m PyInstaller --version &>/dev/null; then
+            echo "📦 Installing PyInstaller in a local virtual environment..."
+            build_env="${SCRIPT_DIR}/.build-venv"
+            if ! python3 -m venv "$build_env"; then
+                echo "❌ Python virtual environment support is required (python3-venv on Debian/Ubuntu)."
+                exit 1
+            fi
+            build_python="${build_env}/bin/python"
+            "$build_python" -m pip install pyinstaller
         fi
-        python3 -m pyinstaller --onefile --clean --name "YTDownloader" "${SCRIPT_DIR}/ytdl_host.py"
+        "$build_python" -m PyInstaller --onefile --clean --name "YTDownloader" \
+            --distpath "${SCRIPT_DIR}/dist" --workpath "${SCRIPT_DIR}/build" \
+            --specpath "${SCRIPT_DIR}" "${SCRIPT_DIR}/ytdl_host.py"
         if [ -f "${SCRIPT_DIR}/dist/YTDownloader" ]; then
             BIN_PATH="${SCRIPT_DIR}/dist/YTDownloader"
         else

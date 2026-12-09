@@ -4,7 +4,7 @@
 # ==============================================================================
 set -e
 
-VERSION="1.3.4"
+VERSION="1.3.5"
 BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST_DIR="${BASE_DIR}/dist"
 BUILD_DIR="${BASE_DIR}/build"
@@ -20,7 +20,7 @@ if ! command -v python3 &>/dev/null; then
     exit 1
 fi
 
-if ! python3 -m pyinstaller --version &>/dev/null && ! command -v pyinstaller &>/dev/null; then
+if ! python3 -m PyInstaller --version &>/dev/null; then
     echo "⚠️ PyInstaller not found. Installing via pip..."
     python3 -m pip install --user pyinstaller
 fi
@@ -30,7 +30,7 @@ rm -rf "${DIST_DIR}" "${BUILD_DIR}"
 mkdir -p "${DIST_DIR}" "${RELEASE_DIR}"
 
 echo "🔨 Compiling standalone Linux binary with PyInstaller..."
-python3 -m pyinstaller --onefile --clean \
+python3 -m PyInstaller --onefile --clean \
     --name "YTDownloader" \
     --distpath "${DIST_DIR}" \
     --workpath "${BUILD_DIR}" \

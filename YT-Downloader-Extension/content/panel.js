@@ -47,12 +47,12 @@ window.YTDL.panel = {
         </div>
 
         <div class="ytdl-popup-body">
+          <div class="ytdl-server-err" id="ytdl-server-err" style="display:none" role="alert">
+            <span data-i18n-key="serverErr">Servidor no disponible</span>
+            <button type="button" id="ytdl-retry">Reintentar</button>
+          </div>
           <!-- Video Tab -->
           <div class="ytdl-popup-content active" data-content="video">
-            <div class="ytdl-server-err" id="ytdl-server-err" style="display:none">
-              <span>Servidor no disponible</span>
-              <button id="ytdl-retry">Reintentar</button>
-            </div>
             <div class="ytdl-opt-row" id="ytdl-vfmt-row">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; padding-right: 4px;">
                 <label style="margin-bottom: 0;">Formato</label>
@@ -334,7 +334,7 @@ window.YTDL.panel = {
               </button>
               <div id="ytdl-update-cfg-status" style="font-size: 11px; color: #888; display: none;"></div>
             </div>
-            <div class="ytdl-version" id="ytdl-version-display" style="margin-top:8px;font-size:11px;color:#666;text-align:center;">v1.3.4</div>
+            <div class="ytdl-version" id="ytdl-version-display" style="margin-top:8px;font-size:11px;color:#666;text-align:center;">v1.3.5</div>
           </div>
         </div>
       </div>
@@ -391,7 +391,7 @@ window.YTDL.panel = {
           </div>
           <div class="ytdl-modal-body" style="padding: 10px 4px;">
             <div id="ytdl-update-version-text" style="font-size: 13px; color: #eee; margin-bottom: 8px; line-height: 1.4;">
-              Está disponible la versión <strong id="ytdl-update-new-ver" style="color: #4cd162;">v1.3.4</strong> para su descarga.
+              Está disponible la versión <strong id="ytdl-update-new-ver" style="color: #4cd162;">v1.3.5</strong> para su descarga.
             </div>
             <div id="ytdl-update-notes-container" style="display:none; max-height: 110px; overflow-y: auto; background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 8px 10px; font-size: 11px; color: #aaa; margin-bottom: 10px; line-height: 1.4; white-space: pre-line;"></div>
             <div id="ytdl-update-progress-wrap" style="display:none; margin-bottom: 8px;">

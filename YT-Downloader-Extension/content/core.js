@@ -10,7 +10,7 @@ window.YTDL.storage = typeof browser !== "undefined" ? browser.storage : chrome.
 
 // ─── Constants ────────────────────────────────────────────
 window.YTDL.SERVER_URL = "http://127.0.0.1:19836";
-window.YTDL.CURRENT_VERSION = (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.()?.version) || "1.3.4";
+window.YTDL.CURRENT_VERSION = (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.()?.version) || "1.3.5";
 
 // ─── State ────────────────────────────────────────────────
 window.YTDL.state = {
@@ -139,18 +139,22 @@ window.YTDL.utils = {
   async _fetchCompanion(path, fetchOptions = {}, retries = 2, timeoutMs = 120000) {
     const url = `${window.YTDL.SERVER_URL}${path}`;
     const browserAPI = typeof chrome !== "undefined" ? chrome : (typeof browser !== "undefined" ? browser : null);
+    let timedOut = false;
 
     for (let i = 0; i < retries; i++) {
       let resJson = null;
+      timedOut = false;
+      const deadline = performance.now() + timeoutMs;
 
       // 1. Proxy via extension background/service worker to bypass Edge/Chrome PNA & HTTPS->HTTP blocks
       if (browserAPI?.runtime?.sendMessage) {
         try {
+          let timer;
           const bgRes = await new Promise((resolve) => {
-            let settled = false;
-            const timer = setTimeout(() => {
-              if (!settled) { settled = true; resolve(null); }
-            }, timeoutMs + 2000);
+            timer = setTimeout(() => {
+              timedOut = true;
+              resolve(null);
+            }, timeoutMs);
             browserAPI.runtime.sendMessage({
               action: "proxy_fetch",
               url,
@@ -159,16 +163,13 @@ window.YTDL.utils = {
               body: fetchOptions.body,
               timeoutMs
             }, (res) => {
-              if (settled) return;
-              settled = true;
-              clearTimeout(timer);
               if (browserAPI.runtime.lastError) {
                 resolve(null);
               } else {
                 resolve(res || null);
               }
             });
-          });
+          }).finally(() => clearTimeout(timer));
           if (bgRes && bgRes.ok && bgRes.data) {
             resJson = bgRes.data;
           }
@@ -176,13 +177,21 @@ window.YTDL.utils = {
       }
 
       // 2. Fallback to direct fetch (requires Access-Control-Allow-Private-Network on companion)
-      if (!resJson) {
-        try {
-          const resp = await fetch(url, fetchOptions);
-          resJson = await resp.json();
-        } catch (e) {
-          resJson = null;
+      if (!resJson && !timedOut) {
+        const remainingMs = deadline - performance.now();
+        if (remainingMs > 0) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), remainingMs);
+          try {
+            const resp = await fetch(url, { ...fetchOptions, signal: controller.signal });
+            resJson = await resp.json();
+          } catch (e) {
+            timedOut = controller.signal.aborted;
+          } finally {
+            clearTimeout(timer);
+          }
         }
+        timedOut ||= !resJson && performance.now() >= deadline;
       }
 
       if (resJson) {
@@ -197,6 +206,7 @@ window.YTDL.utils = {
         await new Promise(r => setTimeout(r, 1000));
       }
     }
+    if (timedOut) return { error: "Companion request timed out", code: "companion_timeout" };
     return { error: "Servidor no disponible" };
   },
 
@@ -213,8 +223,11 @@ window.YTDL.utils = {
       const po = window.YTDL.utils.getPoToken();
       if (po) body.po_token = po;
     }
-    const timeoutMs = path === "/select_folder" ? 310000 : 120000;
-    const effectiveRetries = path === "/select_folder" ? 1 : retries;
+    const isVideoMetadata = path === "/info" || path === "/formats";
+    const isFolderPicker = path === "/select_folder";
+    // Allow the companion's shared metadata deadline to expire before the browser's.
+    const timeoutMs = isVideoMetadata ? 65000 : (isFolderPicker ? 310000 : 120000);
+    const effectiveRetries = isVideoMetadata || isFolderPicker ? 1 : retries;
     return window.YTDL.utils._fetchCompanion(
       path,
       {

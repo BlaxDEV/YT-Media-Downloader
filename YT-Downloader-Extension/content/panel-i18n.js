@@ -32,7 +32,8 @@ window.YTDL.panelI18n = {
     });
 
     // Video tab
-    if (panel.querySelector("#ytdl-server-err span")) panel.querySelector("#ytdl-server-err span").textContent = t("serverErr");
+    const errorLabel = panel.querySelector("#ytdl-server-err span");
+    if (errorLabel?.dataset.i18nKey) errorLabel.textContent = t(errorLabel.dataset.i18nKey);
     if (panel.querySelector("#ytdl-retry")) panel.querySelector("#ytdl-retry").textContent = t("retryServer");
     if (panel.querySelector("#ytdl-loading span")) panel.querySelector("#ytdl-loading span").textContent = t("loadingQualities");
     if (panel.querySelector("#ytdl-vfmt-row label")) panel.querySelector("#ytdl-vfmt-row label").textContent = t("formatLabel");
