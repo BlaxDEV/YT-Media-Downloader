@@ -15,6 +15,9 @@ tools/
 *.tar.gz
 tmp_staging/
 
+# Local Firefox package for Mozilla Add-ons submission
+YT-Media-Downloader-Extension-Firefox-v*.zip
+
 # Screenshots & Annotation tools
 mozilla-png/
 scripts/annotate_mozilla_png.py

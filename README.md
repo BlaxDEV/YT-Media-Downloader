@@ -85,7 +85,6 @@ To guarantee maximum download speeds, bypass rate limits, and cleanly merge 4K v
   4. Click **Load unpacked** and select the extracted folder.
 - **Gecko Browsers (Firefox, Zen Browser, Floorp, LibreWolf, Waterfox):**
   - Install the signed version from [Mozilla Add-ons](https://addons.mozilla.org/firefox/addon/yt-media-downloader/).
-  - To try the [Firefox 1.3.5 ZIP](../../releases/download/v1.3.5/YT-Media-Downloader-Extension-Firefox-v1.3.5.zip), open `about:debugging` → **This Firefox** → **Load Temporary Add-on** and select the ZIP.
 
 ### Step 3: Enjoy on YouTube!
 Open any YouTube video or Short. You will see the new **Download** button directly inside the native YouTube action bar right before the overflow menu (`...`). Click it to open the floating panel or use the scissors icon to trim clips.
@@ -124,7 +123,7 @@ For a prebuilt archive, install PyInstaller on a Linux build machine and run:
 The prebuilt archive uses the same output filename and includes the compiled companion.
 
 ### 2. Build the WebExtension ZIP
-To package the clean browser extension into POSIX-compliant archives (`YT-Media-Downloader-Extension-Chrome-v1.3.5.zip` and `YT-Media-Downloader-Extension-Firefox-v1.3.5.zip`) ready for Chrome Web Store and Mozilla Add-ons without browser-specific warnings:
+Generate local packages for Chromium and Firefox with the following command. Git ignores the generated Firefox ZIP, which is kept locally for Mozilla Add-ons submission or temporary testing.
 ```powershell
 python scripts/pack_extension.py
 ```
