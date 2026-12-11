@@ -218,20 +218,25 @@ window.YTDL.videoData = {
       const selSub = panel.querySelector("#ytdl-sel-sub");
       if (optSub && selSub) {
         selSub.textContent = "";
-        const allSubs = [
+        const subtitleOptions = [
           ...(window.YTDL.state.formatsData?.subtitles || []),
           ...(window.YTDL.state.formatsData?.automatic_captions || [])
         ];
-        if (allSubs.length === 0) {
+        const allSubs = new Map();
+        for (const subtitle of subtitleOptions) {
+          const code = typeof subtitle === "string" ? subtitle : subtitle?.lang;
+          if (code && !allSubs.has(code)) allSubs.set(code, subtitle?.name || code);
+        }
+        if (allSubs.size === 0) {
           const noSubOpt = document.createElement("option");
           noSubOpt.value = "";
           noSubOpt.textContent = t("noSubtitlesNotice");
           selSub.appendChild(noSubOpt);
         } else {
-          allSubs.forEach(s => {
+          allSubs.forEach((label, code) => {
             const opt = document.createElement("option");
-            opt.value = s.lang;
-            opt.textContent = s.name;
+            opt.value = code;
+            opt.textContent = label;
             selSub.appendChild(opt);
           });
         }

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>YT Media Downloader - What's New in v1.3.5</title>
+  <title>YT Media Downloader - What's New in v1.3.6</title>
   <link rel="stylesheet" href="welcome.css">
   <style>
     .changelog-grid {
@@ -138,13 +138,6 @@
       box-shadow: 0 6px 20px rgba(255, 148, 0, 0.6);
       color: #ffffff;
     }
-    .changelog-sub-badge {
-      font-size: 11.5px;
-      color: #ffaaaa;
-      font-weight: 500;
-      margin-top: 2px;
-      display: block;
-    }
   </style>
 </head>
 <body>
@@ -161,8 +154,8 @@
           <svg viewBox="0 0 24 24" width="40" height="40" fill="#ff2a2a"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
         </div>
         <div class="header-titles">
-          <h1 id="cl-title">YT Media Downloader — Release v1.3.5</h1>
-          <p class="welcome-subtitle" id="cl-subtitle">Fixed stalled quality loading in the extension and companion.</p>
+          <h1 id="cl-title">YT Media Downloader — Release v1.3.6</h1>
+          <p class="welcome-subtitle" id="cl-subtitle">Update the extension and Companion Server to v1.3.6 together.</p>
           <div class="creator-badge">
             <span id="i18n-subtitleCreator">created by BlaxDEV</span>
           </div>
@@ -192,12 +185,14 @@
         <div class="changelog-card-header">
           <div class="changelog-card-icon">🎬</div>
           <div>
-            <h2 id="cl-ext-title">Compatibility, Speed & Audio Fixes (v1.3.5)</h2>
+            <h2 id="cl-ext-title">Downloads and exports</h2>
           </div>
         </div>
         <ul class="changelog-list">
-          <li><strong id="cl-ext-item1-t">Loading timeout and retry.</strong> <span id="cl-ext-item1-d">When quality loading fails, both tabs stop loading and offer Retry.</span></li>
-          <li><strong id="cl-ext-item2-t">Video navigation.</strong> <span id="cl-ext-item2-d">Late responses from a previous video are ignored.</span></li>
+          <li><strong id="cl-ext-item1-t">Selected formats</strong> <span id="cl-ext-item1-d">Single videos and playlists use the selected MP4, WebM, or MKV format.</span></li>
+          <li><strong id="cl-ext-item2-t">Audio tracks</strong> <span id="cl-ext-item2-d">The original is preferred by default. You can select another track even if the video already has audio.</span></li>
+          <li><strong id="cl-ext-item3-t">Chapters, cuts, and extras</strong> <span id="cl-ext-item3-d">Selected chapters and cuts are exported separately. Requested subtitles (.srt) and thumbnails are saved alongside the media.</span></li>
+          <li><strong id="cl-ext-item4-t">Queue and history</strong> <span id="cl-ext-item4-d">Cancel an active download from the Video or Audio tab. Finished files are preserved and interrupted downloads appear in the history.</span></li>
         </ul>
       </div>
 
@@ -206,14 +201,12 @@
         <div class="changelog-card-header">
           <div class="changelog-card-icon">🖥️</div>
           <div>
-            <h2 id="cl-srv-title">Companion Server & Engine (v1.3.5)</h2>
-            <span class="changelog-sub-badge" id="cl-srv-subtitle">Companion Server v1.3.5 Update Available!</span>
+            <h2 id="cl-srv-title">Companion Server</h2>
           </div>
         </div>
         <ul class="changelog-list">
-          <li><strong id="cl-srv-item1-t">One lookup per video.</strong> <span id="cl-srv-item1-d">Video information and available formats share one extraction.</span></li>
-          <li><strong id="cl-srv-item2-t">Shared timeout.</strong> <span id="cl-srv-item2-d">Both endpoints report a timeout after 60 seconds.</span></li>
-          <li><strong id="cl-srv-item3-t">Original audio in the track menu.</strong> <span id="cl-srv-item3-d">The original and a dub in the same language remain selectable even when the dubbed track has a higher bitrate.</span></li>
+          <li><strong id="cl-srv-item1-t">GIF and WebP</strong> <span id="cl-srv-item1-d">The download shows an error if conversion fails.</span></li>
+          <li><strong id="cl-srv-item2-t">Updates and privacy</strong> <span id="cl-srv-item2-d">Update alerts open the official GitHub releases page. The companion works without reading browser sessions, so videos that require sign-in may be unavailable.</span></li>
         </ul>
       </div>
     </div>
@@ -237,7 +230,7 @@
 
     <!-- Footer -->
     <footer class="welcome-footer">
-      <p><span id="i18n-footerCreator">created by BlaxDEV</span> | YT Media Downloader Extension v1.3.5</p>
+      <p><span id="i18n-footerCreator">created by BlaxDEV</span> | YT Media Downloader Extension v1.3.6</p>
     </footer>
   </div>
 

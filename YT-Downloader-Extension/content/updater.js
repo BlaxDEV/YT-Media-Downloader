@@ -7,7 +7,6 @@ window.YTDL = window.YTDL || {};
 
 window.YTDL.updater = {
   latestUpdate: null,
-  _pollTimer: null,
   _hasCheckedAuto: false,
 
   // ─── Initialize Event Listeners ─────────────────────────────
@@ -26,7 +25,7 @@ window.YTDL.updater = {
       laterBtn.addEventListener("click", () => this.postpone(panel));
     }
     if (installBtn) {
-      installBtn.addEventListener("click", () => this.startInstall(panel));
+      installBtn.addEventListener("click", () => this.openReleasePage(panel));
     }
     if (checkBtn) {
       checkBtn.addEventListener("click", () => this.checkManual(panel));
@@ -41,7 +40,7 @@ window.YTDL.updater = {
 
   // ─── Query Update API (Companion Host + Fallback to GitHub) ─
   async checkUpdateApi(force = false) {
-    const manifestVer = (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.()?.version) || "1.3.5";
+    const manifestVer = (typeof chrome !== "undefined" && chrome?.runtime?.getManifest?.()?.version) || "1.3.6";
     let res = null;
 
     // 1. Try local companion server first
@@ -75,11 +74,6 @@ window.YTDL.updater = {
         if (l < c) { break; }
       }
 
-      const isWin = navigator.platform?.toLowerCase().includes("win");
-      const assets = data.assets || [];
-      let targetAsset = assets.find(a => isWin ? a.name?.endsWith(".exe") && (a.name.includes("Win") || a.name.includes("Setup")) : a.name?.endsWith(".tar.gz"));
-      if (!targetAsset && assets.length > 0) targetAsset = assets[0];
-
       return {
         status: "ok",
         update_available: isNewer,
@@ -88,9 +82,6 @@ window.YTDL.updater = {
         title: data.name || `v${tag}`,
         notes: (data.body || "").trim(),
         html_url: data.html_url || "https://github.com/BlaxDEV/YT-Media-Downloader/releases/latest",
-        asset_name: targetAsset?.name || "",
-        download_url: targetAsset?.browser_download_url || "",
-        asset_size: targetAsset?.size || 0
       };
     } catch (err) {
       return {
@@ -179,7 +170,6 @@ window.YTDL.updater = {
     const verText = panel.querySelector("#ytdl-update-version-text");
     const verStrong = panel.querySelector("#ytdl-update-new-ver");
     const notesEl = panel.querySelector("#ytdl-update-notes-container");
-    const progWrap = panel.querySelector("#ytdl-update-progress-wrap");
     const installBtn = panel.querySelector("#ytdl-update-btn-install");
     const installTxt = panel.querySelector("#ytdl-update-install-txt");
     const laterBtn = panel.querySelector("#ytdl-update-btn-later");
@@ -210,10 +200,9 @@ window.YTDL.updater = {
       }
     }
 
-    if (progWrap) progWrap.style.display = "none";
     if (installBtn) {
       installBtn.disabled = false;
-      if (installTxt) installTxt.textContent = t("updateInstallBtn") || "Instalar";
+      if (installTxt) installTxt.textContent = t("updateInstallBtn") || "View on GitHub";
     }
     if (laterBtn) {
       laterBtn.disabled = false;
@@ -239,97 +228,9 @@ window.YTDL.updater = {
     }
   },
 
-  // ─── Start Download and Launch Installer via UAC ────────────
-  async startInstall(panel) {
-    const getLang = () => window.YTDL?.state?.defaultSettings?.defLang || "en";
-    const t = (k) => typeof window.YTDL_I18N_get === "function" ? window.YTDL_I18N_get(getLang(), k) : k;
-
+  openReleasePage(panel) {
+    window.open("https://github.com/BlaxDEV/YT-Media-Downloader/releases/latest", "_blank", "noopener,noreferrer");
     const modal = panel.querySelector("#ytdl-update-modal");
-    const progWrap = panel.querySelector("#ytdl-update-progress-wrap");
-    const progFill = panel.querySelector("#ytdl-update-progress-fill");
-    const progLabel = panel.querySelector("#ytdl-update-progress-label");
-    const progPct = panel.querySelector("#ytdl-update-progress-pct");
-    const installBtn = panel.querySelector("#ytdl-update-btn-install");
-    const installTxt = panel.querySelector("#ytdl-update-install-txt");
-    const laterBtn = panel.querySelector("#ytdl-update-btn-later");
-
-    if (installBtn) installBtn.disabled = true;
-    if (laterBtn) laterBtn.disabled = true;
-    if (progWrap) progWrap.style.display = "block";
-    if (progFill) progFill.style.width = "0%";
-    if (progPct) progPct.textContent = "0%";
-    if (progLabel) progLabel.textContent = t("updateDownloading") || "Descargando actualización...";
-
-    const info = this.latestUpdate;
-    if (!info) return;
-
-    try {
-      // Trigger download on companion server
-      const startRes = await window.YTDL.serverPost("/download_update", {
-        download_url: info.download_url,
-        asset_name: info.asset_name
-      });
-
-      if (!startRes || (startRes.error && startRes.status !== "already_downloading")) {
-        throw new Error(startRes?.error || "Error starting download");
-      }
-
-      // Poll download progress
-      const pollProgress = () => {
-        return new Promise((resolve, reject) => {
-          const check = async () => {
-            try {
-              const p = await window.YTDL.serverRequest("/update_progress");
-              if (!p) {
-                setTimeout(check, 800);
-                return;
-              }
-              const pct = Math.min(100, Math.round(p.progress || 0));
-              if (progFill) progFill.style.width = pct + "%";
-              if (progPct) progPct.textContent = pct + "%";
-
-              if (p.status === "ready") {
-                resolve(p);
-                return;
-              }
-              if (p.status === "error") {
-                reject(new Error(p.error || "Download failed"));
-                return;
-              }
-              setTimeout(check, 500);
-            } catch (err) {
-              setTimeout(check, 800);
-            }
-          };
-          check();
-        });
-      };
-
-      await pollProgress();
-
-      // Download complete: trigger installer execution via Windows ShellExecute / UAC
-      if (progLabel) progLabel.textContent = t("updateReadyMsg") || "¡Descarga completada! Ejecutando instalador...";
-      if (progFill) progFill.style.width = "100%";
-      if (progPct) progPct.textContent = "100%";
-
-      const installRes = await window.YTDL.serverPost("/install_update", {});
-      if (installRes?.status === "ok") {
-        setTimeout(() => {
-          if (modal) modal.style.display = "none";
-        }, 2500);
-      } else {
-        throw new Error(installRes?.error || "Could not launch installer");
-      }
-
-    } catch (err) {
-      // Fallback: If companion host fails or is unreachable, open GitHub release page directly
-      if (progLabel) progLabel.textContent = "Abriendo página oficial de descarga...";
-      setTimeout(() => {
-        if (info.html_url) {
-          window.open(info.html_url, "_blank");
-        }
-        if (modal) modal.style.display = "none";
-      }, 1200);
-    }
+    if (modal) modal.style.display = "none";
   }
 };

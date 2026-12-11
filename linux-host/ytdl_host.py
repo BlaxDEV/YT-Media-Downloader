@@ -6,6 +6,7 @@ and precise video trimming without rate limits or browser sandbox limitations.
 """
 
 import os
+import hashlib
 import sys
 import json
 import time
@@ -36,7 +37,7 @@ if sys.stderr is None:
 
 HOST = "127.0.0.1"
 PORT = 19836
-VERSION = "1.3.5"
+VERSION = "1.3.6"
 
 # Determine base directory and tools path
 if getattr(sys, 'frozen', False):
@@ -86,97 +87,6 @@ _subprocess_kwargs = {}
 if IS_WINDOWS:
     _subprocess_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
 
-# Detect browser for cookies (avoids YouTube bot detection / CAPTCHA)
-COOKIES_BROWSER = None
-COOKIES_FILE = None
-
-def _get_firefox_fork_profile_paths():
-    """Find profile directories for Firefox forks like Zen, Floorp, LibreWolf, Waterfox."""
-    paths = []
-    if IS_WINDOWS:
-        appdata = os.getenv("APPDATA", "")
-        if appdata:
-            possible_roots = [
-                os.path.join(appdata, "Zen", "Profiles"),
-                os.path.join(appdata, "floorp", "Profiles"),
-                os.path.join(appdata, "LibreWolf", "Profiles"),
-                os.path.join(appdata, "Waterfox", "Profiles"),
-            ]
-            for root in possible_roots:
-                if os.path.exists(root):
-                    try:
-                        for item in os.listdir(root):
-                            p_path = os.path.join(root, item)
-                            if os.path.isdir(p_path) and (os.path.exists(os.path.join(p_path, "cookies.sqlite")) or os.path.exists(os.path.join(p_path, "cookies.sqlite-wal"))):
-                                paths.append(p_path)
-                    except Exception:
-                        pass
-    elif platform.system() == "Linux":
-        home = os.path.expanduser("~")
-        possible_roots = [
-            os.path.join(home, ".zen"),
-            os.path.join(home, ".var", "app", "app.zen_browser.zen", ".zen"),
-            os.path.join(home, ".floorp"),
-            os.path.join(home, ".librewolf"),
-            os.path.join(home, ".waterfox"),
-        ]
-        for root in possible_roots:
-            if os.path.exists(root):
-                try:
-                    for root_dir, dirs, files in os.walk(root):
-                        if "cookies.sqlite" in files:
-                            paths.append(root_dir)
-                except Exception:
-                    pass
-    elif platform.system() == "Darwin":
-        home = os.path.expanduser("~")
-        possible_roots = [
-            os.path.join(home, "Library", "Application Support", "Zen", "Profiles"),
-            os.path.join(home, "Library", "Application Support", "floorp", "Profiles"),
-            os.path.join(home, "Library", "Application Support", "LibreWolf", "Profiles"),
-            os.path.join(home, "Library", "Application Support", "Waterfox", "Profiles"),
-        ]
-        for root in possible_roots:
-            if os.path.exists(root):
-                try:
-                    for item in os.listdir(root):
-                        p_path = os.path.join(root, item)
-                        if os.path.isdir(p_path) and os.path.exists(os.path.join(p_path, "cookies.sqlite")):
-                            paths.append(p_path)
-                except Exception:
-                    pass
-    return paths
-
-def _is_browser_installed(browser_name):
-    """Checks if standard browser profile directories exist on the operating system."""
-    if IS_WINDOWS:
-        appdata = os.getenv("APPDATA", "")
-        localappdata = os.getenv("LOCALAPPDATA", "")
-        paths = {
-            "firefox": os.path.join(appdata, "Mozilla", "Firefox", "Profiles"),
-            "chrome": os.path.join(localappdata, "Google", "Chrome", "User Data"),
-            "edge": os.path.join(localappdata, "Microsoft", "Edge", "User Data"),
-            "brave": os.path.join(localappdata, "BraveSoftware", "Brave-Browser", "User Data"),
-            "opera": os.path.join(appdata, "Opera Software", "Opera Stable"),
-        }
-        p = paths.get(browser_name.lower())
-        return bool(p and os.path.exists(p))
-    return False
-
-def get_browser_cookies_args():
-    """Find available browser profile cookies as fallback/supplement to bypass YouTube 403 Forbidden."""
-    fork_paths = _get_firefox_fork_profile_paths()
-    if fork_paths:
-        for fp in fork_paths:
-            ck_file = os.path.join(fp, "cookies.sqlite")
-            if os.path.exists(ck_file) and os.path.getsize(ck_file) > 0:
-                return ["--cookies-from-browser", f"firefox:{fp}"]
-        return ["--cookies-from-browser", f"firefox:{fork_paths[0]}"]
-    for b in ["firefox", "chrome", "edge", "brave", "opera"]:
-        if _is_browser_installed(b):
-            return ["--cookies-from-browser", b]
-    return []
-
 def get_js_runtime_args():
     """Detect external JavaScript runtime (Node.js, Deno, QuickJS) for solving YouTube n-challenges."""
     # 1. Local tools folder
@@ -210,34 +120,6 @@ def _get_js_runtime_dict():
         return {name: {"path": path}}
     return {}
 
-
-def _get_cookiesfrombrowser_tuple():
-    """Return cookiesfrombrowser tuple for in-process yt_dlp.YoutubeDL."""
-    args = get_browser_cookies_args()
-    if len(args) == 2:
-        spec = args[1]
-        if ":" in spec:
-            browser_name, profile = spec.split(":", 1)
-            return (browser_name, profile)
-        return (spec,)
-    return None
-
-IN_MEMORY_COOKIES_NETSCAPE = None
-COOKIES_LOCK = threading.Lock()
-
-PO_TOKEN = None
-PO_TOKEN_LOCK = threading.Lock()
-
-def update_po_token(token):
-    global PO_TOKEN
-    if token and isinstance(token, str):
-        with PO_TOKEN_LOCK:
-            PO_TOKEN = token.strip()
-            print(f"[YTDL-Security] Updated PO-Token: {PO_TOKEN[:15]}... (RAM only)")
-
-def _get_current_po_token():
-    with PO_TOKEN_LOCK:
-        return PO_TOKEN
 
 def _height_to_res_str(h):
     if not h or not isinstance(h, (int, float)):
@@ -375,36 +257,6 @@ def _extract_audio_tracks(info):
         reverse=True,
     )
     return tracks
-
-DISCARD_COOKIES = {
-    "SID", "HSID", "SSID", "APISID", "SAPISID",
-    "ACCOUNT_CHOOSER", "OSID", "__Secure-1PSID", "__Secure-3PSID",
-    "__Secure-1PAPISID", "__Secure-3PAPISID", "__Secure-1PSIDTS",
-    "__Secure-3PSIDTS", "__Secure-1PSIDCC", "__Secure-3PSIDCC"
-}
-
-def _purge_legacy_cookies():
-    """Purge any legacy plaintext cookie files from disk for security."""
-    target_files = [".yt_cookies.txt", ".yt_cookies_temp.txt", "cookies.txt"]
-    search_dirs = [
-        DEFAULT_DOWNLOAD_DIR,
-        BASE_DIR,
-        os.path.dirname(BASE_DIR),
-        os.path.expanduser("~/Downloads"),
-        os.path.expanduser("~/Documents"),
-        os.path.join(os.path.expanduser("~/Downloads"), "YTMediaDownloader"),
-        os.path.join(os.path.expanduser("~/Documents"), "YTDownloader"),
-    ]
-    for d in search_dirs:
-        if d and os.path.exists(d) and os.path.isdir(d):
-            for fname in target_files:
-                fpath = os.path.join(d, fname)
-                if os.path.exists(fpath):
-                    try:
-                        os.remove(fpath)
-                        print(f"[YTDL-Security] Purged legacy cookie file: {fpath}")
-                    except Exception as e:
-                        print(f"[YTDL-Security] Could not delete {fpath}: {e}")
 
 def _pick_folder_tk_main(initial_dir):
     """Run Tkinter folder dialog on the current (main) thread and return selected path or None."""
@@ -663,101 +515,21 @@ if ($picked) {
 
     return None
 
-def update_in_memory_cookies(cookies_list):
-    """Sanitize and format cookies into a Netscape Cookie string in RAM only (0 disk persistence)."""
-    global IN_MEMORY_COOKIES_NETSCAPE
-    if not cookies_list or not isinstance(cookies_list, list):
-        return
-
-    netscape_lines = [
-        "# Netscape HTTP Cookie File",
-        "# https://curl.haxx.se/docs/http-cookies.html",
-        "# Generated dynamically in-memory by YT Media Downloader",
-        ""
-    ]
-    count = 0
-    for c in cookies_list:
-        if not isinstance(c, dict):
-            continue
-        name = c.get("name")
-        if not name or name in DISCARD_COOKIES or name.startswith("__Secure-"):
-            continue
-        value = str(c.get("value", ""))
-        domain = str(c.get("domain") or ".youtube.com")
-        path = str(c.get("path") or "/")
-        secure = "TRUE" if c.get("secure") else "FALSE"
-        include_subdomains = "TRUE" if domain.startswith(".") else "FALSE"
-        try:
-            expiration = str(int(c.get("expirationDate") or (time.time() + 86400 * 365)))
-        except Exception:
-            expiration = str(int(time.time() + 86400 * 365))
-
-        line = f"{domain}\t{include_subdomains}\t{path}\t{secure}\t{expiration}\t{name}\t{value}"
-        netscape_lines.append(line)
-        count += 1
-
-    if count > 0:
-        with COOKIES_LOCK:
-            IN_MEMORY_COOKIES_NETSCAPE = "\n".join(netscape_lines) + "\n"
-        print(f"[YTDL-Security] Updated in-memory Netscape cookies: {count} entries (RAM only)")
-
-def _get_current_netscape_cookies():
-    with COOKIES_LOCK:
-        return IN_MEMORY_COOKIES_NETSCAPE
-
-def _run_ytdlp_cmd(args, timeout=None, use_cookies=True, remote_ejs=False, player_clients=None):
-    """Run yt-dlp with JS runtime, optional cookies/PO-Token, and optional remote EJS/client overrides."""
-    cmd = [YTDLP_BIN] + list(args)
-
-    js_args = get_js_runtime_args()
-    if js_args:
-        cmd.extend(js_args)
-
+def _run_ytdlp_cmd(args, timeout=None, remote_ejs=False, player_clients=None):
+    cmd = [YTDLP_BIN, "--ignore-config", *args, *get_js_runtime_args()]
     if remote_ejs:
         cmd.extend(["--remote-components", "ejs:github"])
-
-    po_token_str = _get_current_po_token()
-    youtube_args = []
-    if use_cookies and po_token_str:
-        youtube_args.append(f"po_token=web+{po_token_str}")
     if player_clients:
-        youtube_args.append(f"player_client={player_clients}")
-    if youtube_args:
-        cmd.extend(["--extractor-args", f"youtube:{';'.join(youtube_args)}"])
-
-    temp_cookie_path = None
-    if use_cookies:
-        netscape_str = _get_current_netscape_cookies()
-        browser_cookies = get_browser_cookies_args()
-        if browser_cookies:
-            cmd.extend(browser_cookies)
-        elif netscape_str:
-            try:
-                tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".ytck", delete=False, encoding="utf-8")
-                tmp.write(netscape_str)
-                tmp.close()
-                temp_cookie_path = tmp.name
-                cmd.extend(["--cookies", temp_cookie_path])
-            except Exception as e:
-                print(f"[YTDL] Error creating ephemeral cookie temp file: {e}")
-
-    try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **_subprocess_kwargs)
-        return res
-    finally:
-        if temp_cookie_path and os.path.exists(temp_cookie_path):
-            try:
-                os.remove(temp_cookie_path)
-            except Exception:
-                pass
+        cmd.extend(["--extractor-args", f"youtube:player_client={player_clients}"])
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **_subprocess_kwargs)
 
 
 def _run_ytdlp_with_fallbacks(args, timeout=None, player_clients_fallback="android_vr,android,ios,mweb,web"):
-    """Run yt-dlp with automatic fallbacks for player JS updates and cookie/client blocks."""
+    """Run yt-dlp with alternate JavaScript and player-client strategies."""
     strategies = [
-        {"use_cookies": True, "remote_ejs": False, "player_clients": None},
-        {"use_cookies": True, "remote_ejs": True, "player_clients": None},
-        {"use_cookies": False, "remote_ejs": True, "player_clients": player_clients_fallback},
+        {"remote_ejs": False, "player_clients": None},
+        {"remote_ejs": True, "player_clients": None},
+        {"remote_ejs": True, "player_clients": player_clients_fallback},
     ]
     first_res = None
     last_res = None
@@ -771,7 +543,7 @@ def _run_ytdlp_with_fallbacks(args, timeout=None, player_clients_fallback="andro
         last_res = res
         if res.returncode == 0 and res.stdout and res.stdout.strip():
             return res
-    # Prefer original error if cookieless retry hit an auth/age gate
+    # Keep the primary error if an alternate client requires a sign-in.
     if last_res and first_res and "Sign in to confirm" in (last_res.stderr or "") and "Sign in to confirm" not in (first_res.stderr or ""):
         return first_res
     return last_res
@@ -807,7 +579,7 @@ def _canonical_video_key(url):
     return (url or "").strip()
 
 
-def _extract_info_inprocess_single(url, use_cookies=False, remote_ejs=False, player_clients=None):
+def _extract_info_inprocess_single(url, remote_ejs=False, player_clients=None):
     """Run in-process yt_dlp.YoutubeDL extraction without subprocess startup overhead."""
     if _yt_dlp_lib is None:
         return None, "yt_dlp library unavailable"
@@ -826,30 +598,8 @@ def _extract_info_inprocess_single(url, use_cookies=False, remote_ejs=False, pla
     if remote_ejs:
         ydl_opts["remote_components"] = ["ejs:github"]
 
-    youtube_ea = {}
-    po_token_str = _get_current_po_token()
-    if use_cookies and po_token_str:
-        youtube_ea["po_token"] = [f"web+{po_token_str}"]
     if player_clients:
-        youtube_ea["player_client"] = [c.strip() for c in player_clients.split(",") if c.strip()]
-    if youtube_ea:
-        ydl_opts["extractor_args"] = {"youtube": youtube_ea}
-
-    temp_cookie_path = None
-    if use_cookies:
-        cfb = _get_cookiesfrombrowser_tuple()
-        netscape_str = _get_current_netscape_cookies()
-        if cfb:
-            ydl_opts["cookiesfrombrowser"] = cfb
-        elif netscape_str:
-            try:
-                tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".ytck", delete=False, encoding="utf-8")
-                tmp.write(netscape_str)
-                tmp.close()
-                temp_cookie_path = tmp.name
-                ydl_opts["cookiefile"] = temp_cookie_path
-            except Exception:
-                pass
+        ydl_opts["extractor_args"] = {"youtube": {"player_client": player_clients.split(",")}}
 
     try:
         with _yt_dlp_lib.YoutubeDL(ydl_opts) as ydl:
@@ -859,24 +609,15 @@ def _extract_info_inprocess_single(url, use_cookies=False, remote_ejs=False, pla
             return None, "Empty video info"
     except Exception as e:
         return None, str(e)
-    finally:
-        if temp_cookie_path and os.path.exists(temp_cookie_path):
-            try:
-                os.remove(temp_cookie_path)
-            except Exception:
-                pass
 
 
 def _extract_video_json(target_url, deadline):
     """Extract raw yt-dlp info dict using fast in-process library first, with CLI fallback."""
     if _yt_dlp_lib is not None:
-        # Cookieless first: ~1-2s faster and returns full 144p-4K format list without reading browser DB.
-        # Falls back to browser cookies & remote EJS if auth/age-gate/solver requires them.
         strategies = [
-            {"use_cookies": False, "remote_ejs": False, "player_clients": None},
-            {"use_cookies": True, "remote_ejs": False, "player_clients": None},
-            {"use_cookies": True, "remote_ejs": True, "player_clients": None},
-            {"use_cookies": False, "remote_ejs": True, "player_clients": "android_vr,android,ios,mweb,web"},
+            {"remote_ejs": False, "player_clients": None},
+            {"remote_ejs": True, "player_clients": None},
+            {"remote_ejs": True, "player_clients": "android_vr,android,ios,mweb,web"},
         ]
         last_err = None
         best_info = None
@@ -932,7 +673,6 @@ def _extract_video_json_uncached(url, deadline):
         retry = _run_ytdlp_cmd(
             ["--dump-json", "--no-warnings", "--no-playlist", target_url],
             timeout=min(10, remaining - 1),
-            use_cookies=False,
             remote_ejs=True,
             player_clients="android_vr,android,ios,mweb,web",
         )
@@ -1033,22 +773,9 @@ def _fetch_video_formats(url):
 DOCUMENTS_DIR = os.path.join(os.path.expanduser("~"), "Documents")
 DEFAULT_DOWNLOAD_DIR = os.path.join(DOCUMENTS_DIR, "YTDownloader")
 os.makedirs(DEFAULT_DOWNLOAD_DIR, exist_ok=True)
-UPDATES_DIR = os.path.join(DEFAULT_DOWNLOAD_DIR, "Updates")
-os.makedirs(UPDATES_DIR, exist_ok=True)
-
 # ─── Update System (Safe, AV-Friendly) ───────────────────────────
 GITHUB_REPO = "BlaxDEV/YT-Media-Downloader"
 update_cache = {"timestamp": 0, "data": None}
-update_download_state = {
-    "status": "idle",
-    "progress": 0.0,
-    "downloaded_bytes": 0,
-    "total_bytes": 0,
-    "file_path": None,
-    "error": None
-}
-update_download_lock = threading.Lock()
-
 def _parse_version(v_str):
     if not v_str:
         return (0,)
@@ -1091,23 +818,6 @@ def check_for_updates(force=False):
         latest_parsed = _parse_version(latest_clean)
         is_newer = latest_parsed > current_parsed
 
-        is_win = platform.system() == "Windows"
-        assets = data.get("assets") or []
-        target_asset = None
-        for asset in assets:
-            name = asset.get("name", "")
-            if is_win:
-                if name.endswith(".exe") and ("Win" in name or "Setup" in name or "YT_Downloader" in name):
-                    target_asset = asset
-                    break
-            else:
-                if (name.endswith(".tar.gz") or name.endswith(".sh")) and ("Linux" in name or "YT_Downloader" in name):
-                    target_asset = asset
-                    break
-
-        if not target_asset and assets:
-            target_asset = assets[0]
-
         result = {
             "status": "ok",
             "update_available": is_newer,
@@ -1117,9 +827,6 @@ def check_for_updates(force=False):
             "title": data.get("name") or f"Versión {tag}",
             "notes": (data.get("body") or "").strip(),
             "html_url": data.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases/latest",
-            "asset_name": target_asset.get("name") if target_asset else "",
-            "download_url": target_asset.get("browser_download_url") if target_asset else "",
-            "asset_size": target_asset.get("size") if target_asset else 0,
             "published_at": data.get("published_at", "")
         }
         update_cache["timestamp"] = now
@@ -1135,54 +842,6 @@ def check_for_updates(force=False):
             "error": str(e)
         }
 
-def _download_update_worker(download_url, dest_path):
-    global update_download_state
-    try:
-        req = urllib.request.Request(
-            download_url,
-            headers={"User-Agent": f"YT-Media-Downloader/{VERSION}"}
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            total_size = int(resp.headers.get("Content-Length", 0))
-            with update_download_lock:
-                update_download_state["status"] = "downloading"
-                update_download_state["total_bytes"] = total_size
-                update_download_state["downloaded_bytes"] = 0
-                update_download_state["progress"] = 0.0
-                update_download_state["file_path"] = dest_path
-                update_download_state["error"] = None
-
-            downloaded = 0
-            chunk_size = 65536
-            temp_path = dest_path + ".part"
-            with open(temp_path, "wb") as f:
-                while True:
-                    chunk = resp.read(chunk_size)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    pct = round((downloaded / total_size) * 100, 1) if total_size > 0 else 50.0
-                    with update_download_lock:
-                        update_download_state["downloaded_bytes"] = downloaded
-                        update_download_state["progress"] = pct
-
-            if os.path.exists(dest_path):
-                try:
-                    os.remove(dest_path)
-                except Exception:
-                    pass
-            os.replace(temp_path, dest_path)
-
-        with update_download_lock:
-            update_download_state["status"] = "ready"
-            update_download_state["progress"] = 100.0
-            update_download_state["file_path"] = dest_path
-    except Exception as e:
-        with update_download_lock:
-            update_download_state["status"] = "error"
-            update_download_state["error"] = str(e)
-
 # In-memory job tracking and persistent disk history
 jobs = {}
 jobs_lock = threading.Lock()
@@ -1197,7 +856,10 @@ def _load_history():
             with open(HISTORY_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, list):
-                    history = data[:100]
+                    history = [item for item in data[:100] if isinstance(item, dict)]
+                    for item in history:
+                        if item.get("status") in ("queued", "processing"):
+                            item.update(status="error", error="Download interrupted when the companion stopped")
     except Exception:
         history = []
 
@@ -1209,12 +871,21 @@ def _clean_history_item(item):
     return cleaned
 
 def _save_history():
+    temporary = None
     try:
         clean_list = [_clean_history_item(h) for h in history[:100]]
-        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=os.path.dirname(HISTORY_FILE), delete=False
+        ) as f:
+            temporary = f.name
             json.dump(clean_list, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+        os.replace(temporary, HISTORY_FILE)
+        temporary = None
+    except OSError as exc:
+        print(f"[YTDL] Could not save history: {exc}")
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
 
 def _check_item_exists(item):
     out_dir = item.get("output_dir") or DEFAULT_DOWNLOAD_DIR
@@ -1225,6 +896,8 @@ def _check_item_exists(item):
         return True
     if fname and os.path.exists(os.path.join(out_dir, os.path.basename(fname))):
         return True
+    if fname:
+        return False
     if os.path.exists(out_dir):
         title = item.get("title", "")
         if not title or title == "Descargando...":
@@ -1241,19 +914,37 @@ def _check_item_exists(item):
             pass
     return False
 
+
+def _is_youtube_url(url):
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlparse(url)
+        return (
+            parsed.scheme == "https" and not parsed.username and not parsed.password
+            and (parsed.hostname in ("youtube.com", "youtu.be")
+                 or bool(parsed.hostname and parsed.hostname.endswith(".youtube.com")))
+            and parsed.port in (443, None)
+        )
+    except ValueError:
+        return False
+
 _load_history()
 
 download_queue = queue.Queue()
+download_requests = {}
+download_requests_lock = threading.Lock()
 
 def cancel_job(job_id):
     """Cancels an active or queued download job, terminating any running process and updating history."""
     with jobs_lock:
         job = jobs.get(job_id)
-        if job:
-            job["cancelled"] = True
-            job["status"] = "cancelled"
-            job["progress"] = 0.0
-            job["error"] = "Cancelled by user"
+        if not job or job.get("status") not in ("queued", "processing"):
+            return False
+        job["cancelled"] = True
+        job["status"] = "cancelled"
+        job["progress"] = 0.0
+        job["error"] = "Cancelled by user"
 
     if job:
         proc = job.get("process")
@@ -1275,41 +966,42 @@ def cancel_job(job_id):
                 print(f"[YTDL] Error terminating process for {job_id}: {e}")
 
     with history_lock:
-        found = False
-        for h in history:
-            if h.get("id") == job_id:
-                h["status"] = "cancelled"
-                h["progress"] = 0.0
-                h["error"] = "Cancelled by user"
-                found = True
-                break
         _save_history()
 
-    if job:
-        fname = job.get("filename")
-        if fname:
-            part_file = f"{fname}.part"
-            for fpath in (fname, part_file):
-                if os.path.exists(fpath):
-                    try:
-                        os.remove(fpath)
-                    except Exception:
-                        pass
-        return True
-    return found
+    return True
 
 class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
 class YTDLRequestHandler(BaseHTTPRequestHandler):
+    def _extension_origin(self):
+        origin = self.headers.get("Origin", "")
+        return origin if re.fullmatch(r"(?:moz|chrome)-extension://[a-z0-9-]+", origin) else None
+
+    def _is_extension_request(self):
+        origin = self.headers.get("Origin")
+        return (
+            self.headers.get("X-YTDL-Client") == "webextension"
+            and (not origin or bool(self._extension_origin()))
+        )
+
     def _send_cors_headers(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = self._extension_origin()
+        if not origin:
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Access-Control-Request-Private-Network")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-YTDL-Client")
         self.send_header("Access-Control-Allow-Private-Network", "true")
 
     def _send_json(self, data, status_code=200):
+        request_key = getattr(self, "_download_request_key", None)
+        if request_key and status_code == 200:
+            if len(download_requests) >= 512:
+                del download_requests[next(iter(download_requests))]
+            download_requests[request_key] = (self._download_request_digest, data)
         body = json.dumps(data).encode("utf-8")
         self.send_response(status_code)
         self._send_cors_headers()
@@ -1319,13 +1011,16 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_OPTIONS(self):
+        if not self._extension_origin():
+            self._send_json({"error": "Extension access required"}, status_code=403)
+            return
         self.send_response(204)
         self._send_cors_headers()
         self.end_headers()
 
     def _send_video_metadata(self, url, fetch):
-        if not url:
-            self._send_json({"error": "URL is required"}, status_code=400)
+        if not _is_youtube_url(url):
+            self._send_json({"error": "A YouTube URL is required"}, status_code=400)
             return
         try:
             data, error = fetch(url)
@@ -1347,15 +1042,16 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
+        if path not in ("/ping", "/status") and not self._is_extension_request():
+            self._send_json({"error": "Extension access required"}, status_code=403)
+            return
 
         if path == "/ping" or path == "/status":
             self._send_json({
                 "status": "ok",
                 "version": VERSION,
                 "platform": platform.system(),
-                "has_cookies": bool(_get_current_netscape_cookies()),
-                "has_potoken": bool(_get_current_po_token()),
-                "features": ["po_token", "playlist_queue", "audio_studio", "trimming", "cookie_bypass"]
+                "features": ["playlist_queue", "audio_studio", "trimming"]
             })
 
         elif path == "/history":
@@ -1385,11 +1081,6 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
             res = check_for_updates(force=force)
             self._send_json(res)
 
-        elif path == "/update_progress":
-            with update_download_lock:
-                state_copy = dict(update_download_state)
-            self._send_json(state_copy)
-
         elif path == "/progress":
             job_id = query.get("id", [""])[0]
             job = jobs.get(job_id)
@@ -1399,37 +1090,58 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
             self._send_json({
                 "progress": job["progress"],
                 "status": job["status"],
-                "output_dir": job["output_dir"]
+                "output_dir": job["output_dir"],
+                "error": job.get("error"),
             })
 
         else:
             self._send_json({"error": "Invalid path"}, status_code=404)
 
     def do_POST(self):
+        if not self._is_extension_request():
+            self._send_json({"error": "Extension access required"}, status_code=403)
+            return
         parsed = urlparse(self.path)
         path = parsed.path
 
-        content_length = int(self.headers.get("Content-Length", 0))
-        body_data = self.rfile.read(content_length)
         try:
-            body = json.loads(body_data.decode("utf-8"))
-        except:
-            body = {}
+            content_length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < content_length <= 16 * 1024 * 1024:
+                self._send_json({"error": "Invalid request size"}, status_code=400)
+                return
+            body = json.loads(self.rfile.read(content_length))
+            if not isinstance(body, dict):
+                raise ValueError("Expected an object")
+        except (ValueError, UnicodeDecodeError):
+            self._send_json({"error": "Invalid JSON body"}, status_code=400)
+            return
 
-        # Ingest and sanitize in-memory cookies if transmitted
-        cookies_data = body.get("cookies")
-        if cookies_data and isinstance(cookies_data, list):
-            update_in_memory_cookies(cookies_data)
+        request_id = body.get("request_id")
+        if path in ("/download", "/download_batch") and request_id is not None:
+            if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id):
+                self._send_json({"error": "Invalid download request ID"}, status_code=400)
+                return
+            request_key = (path, request_id)
+            digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).digest()
+            with download_requests_lock:
+                existing = download_requests.get(request_key)
+                if existing:
+                    if existing[0] == digest:
+                        self._send_json(existing[1])
+                    else:
+                        self._send_json({"error": "Download request ID already used"}, status_code=409)
+                    return
+                self._download_request_key = request_key
+                self._download_request_digest = digest
+                try:
+                    self._handle_post(path, body)
+                finally:
+                    self._download_request_key = None
+            return
+        self._handle_post(path, body)
 
-        # Ingest PO-Token if transmitted
-        potoken_data = body.get("po_token") or body.get("potoken")
-        if potoken_data:
-            update_po_token(potoken_data)
-
-        if path == "/cookies" or path == "/po_token":
-            self._send_json({"status": "ok", "has_potoken": bool(_get_current_po_token())})
-
-        elif path == "/info":
+    def _handle_post(self, path, body):
+        if path == "/info":
             self._send_video_metadata(body.get("url"), _fetch_video_info)
 
         elif path == "/formats":
@@ -1437,8 +1149,8 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
 
         elif path == "/playlist_info":
             url = body.get("url")
-            if not url:
-                self._send_json({"error": "URL is required"}, status_code=400)
+            if not _is_youtube_url(url):
+                self._send_json({"error": "A YouTube URL is required"}, status_code=400)
                 return
             try:
                 items = []
@@ -1520,6 +1232,9 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
 
         elif path == "/frame_grab":
             url = body.get("url")
+            if not body.get("data_url") and not _is_youtube_url(url):
+                self._send_json({"error": "A YouTube URL is required"}, status_code=400)
+                return
             timestamp = body.get("timestamp", 0)
             title = body.get("title", "Frame")
             out_dir = body.get("output_dir") or DEFAULT_DOWNLOAD_DIR
@@ -1548,8 +1263,8 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
 
         elif path == "/download":
             url = body.get("url")
-            if not url:
-                self._send_json({"error": "URL is required"}, status_code=400)
+            if not _is_youtube_url(url):
+                self._send_json({"error": "A YouTube URL is required"}, status_code=400)
                 return
 
             job_id = str(uuid.uuid4())[:8]
@@ -1572,7 +1287,7 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
             fmt_ext = (body.get("ext") or body.get("audio_format") or "MP4").upper()
             duration_val = body.get("duration") or body.get("duration_str") or ""
 
-            initial_status = "processing" if download_queue.empty() else "queued"
+            initial_status = "queued"
 
             job_entry = {
                 "id": job_id,
@@ -1591,11 +1306,9 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
                 "output_dir": out_dir
             }
 
-            with jobs_lock:
-                jobs[job_id] = dict(job_entry)
-
-            with history_lock:
-                history.insert(0, dict(job_entry))
+            with history_lock, jobs_lock:
+                jobs[job_id] = job_entry
+                history.insert(0, job_entry)
                 active_ids = {j_id for j_id, j in jobs.items() if j.get("status") in ("processing", "queued")}
                 while len(history) > 100:
                     evicted = False
@@ -1614,8 +1327,15 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
 
         elif path == "/download_batch":
             items = body.get("items")
-            if not items or not isinstance(items, list):
+            if not isinstance(items, list) or not 0 < len(items) <= 100 or not all(isinstance(item, dict) for item in items):
                 self._send_json({"error": "Items list is required"}, status_code=400)
+                return
+            item_urls = [
+                item.get("url") or (f"https://www.youtube.com/watch?v={item['id']}" if item.get("id") else "")
+                for item in items
+            ]
+            if not all(_is_youtube_url(item_url) for item_url in item_urls):
+                self._send_json({"error": "Each item requires a YouTube URL"}, status_code=400)
                 return
 
             out_dir = body.get("output_dir") or DEFAULT_DOWNLOAD_DIR
@@ -1633,10 +1353,7 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
 
             created_jobs = []
             with history_lock, jobs_lock:
-                for idx, item in enumerate(items):
-                    item_url = item.get("url") or (f"https://www.youtube.com/watch?v={item.get('id')}" if item.get('id') else "")
-                    if not item_url:
-                        continue
+                for idx, (item, item_url) in enumerate(zip(items, item_urls)):
                     job_id = str(uuid.uuid4())[:8]
                     v_id = item.get("id") or _extract_video_id(item_url)
                     thumb_url = item.get("thumbnail") or (f"https://i.ytimg.com/vi/{v_id}/mqdefault.jpg" if v_id else "")
@@ -1650,6 +1367,7 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
                     item_body["is_playlist"] = False
                     # Remove active-player-only parameters
                     item_body.pop("format_id", None)
+                    item_body.pop("audio_track", None)
                     item_body.pop("trim_a", None)
                     item_body.pop("trim_b", None)
                     item_body.pop("trim_start", None)
@@ -1657,8 +1375,6 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
                     item_body.pop("trim_ranges", None)
                     item_body.pop("split_chapters", None)
                     item_body.pop("chapters", None)
-
-                    initial_status = "processing" if (idx == 0 and download_queue.empty()) else "queued"
 
                     job_entry = {
                         "id": job_id,
@@ -1673,11 +1389,11 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
                         "timestamp_str": timestamp_str,
                         "filesize_str": "",
                         "progress": 0.0,
-                        "status": initial_status,
+                        "status": "queued",
                         "output_dir": out_dir
                     }
-                    jobs[job_id] = dict(job_entry)
-                    history.insert(0, dict(job_entry))
+                    jobs[job_id] = job_entry
+                    history.insert(0, job_entry)
                     download_queue.put((job_id, item_body))
                     created_jobs.append({"id": job_id, "title": job_entry["title"], "url": item_url})
 
@@ -1721,54 +1437,9 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
             ok = cancel_job(job_id)
             self._send_json({"status": "ok" if ok else "not_found", "cancelled": ok})
 
-        elif path == "/download_update":
-            url = body.get("download_url")
-            name = body.get("asset_name")
-            if not url:
-                cached = update_cache.get("data") or {}
-                url = cached.get("download_url")
-                name = cached.get("asset_name")
-            if not url:
-                self._send_json({"error": "No download URL provided and no cached update found"}, status_code=400)
-                return
-            if not name:
-                name = f"Setup_YT_Downloader-Win-v{VERSION}.exe" if platform.system() == "Windows" else f"Setup_YT_Downloader-Linux-v{VERSION}.tar.gz"
-
-            dest_path = os.path.join(UPDATES_DIR, name)
-            with update_download_lock:
-                if update_download_state.get("status") == "downloading":
-                    self._send_json({"status": "already_downloading", "progress": update_download_state.get("progress", 0)})
-                    return
-                update_download_state["status"] = "downloading"
-                update_download_state["progress"] = 0.0
-                update_download_state["error"] = None
-                update_download_state["file_path"] = dest_path
-
-            t = threading.Thread(target=_download_update_worker, args=(url, dest_path), daemon=True)
-            t.start()
-            self._send_json({"status": "started", "file_path": dest_path})
-
-        elif path == "/install_update":
-            with update_download_lock:
-                file_path = update_download_state.get("file_path")
-            if not file_path or not os.path.exists(file_path):
-                file_path = body.get("file_path")
-            if not file_path or not os.path.exists(file_path):
-                self._send_json({"error": "No downloaded installer file found"}, status_code=400)
-                return
-            try:
-                abs_path = os.path.abspath(file_path)
-                if platform.system() == "Windows":
-                    os.startfile(abs_path)
-                else:
-                    subprocess.Popen(["xdg-open", abs_path])
-                self._send_json({"status": "ok", "message": "Installer launched", "file_path": abs_path})
-            except Exception as e:
-                self._send_json({"error": f"Failed to launch installer: {e}"}, status_code=500)
-
         elif path == "/open_folder":
             folder = body.get("path") or DEFAULT_DOWNLOAD_DIR
-            if os.path.exists(folder):
+            if os.path.isdir(folder):
                 try:
                     if IS_WINDOWS:
                         os.startfile(folder)
@@ -1785,8 +1456,8 @@ class YTDLRequestHandler(BaseHTTPRequestHandler):
         else:
             self._send_json({"error": "Invalid POST path"}, status_code=404)
 
-def _build_download_cmd(body, out_dir, url, ext, fmt_type, is_anim_export, use_cookies=True, remote_ejs=False, player_clients=None):
-    """Build yt-dlp download command and optional ephemeral cookie file path."""
+def _build_download_cmd(body, out_dir, url, ext, fmt_type, is_anim_export, remote_ejs=False, player_clients=None):
+    """Build the command for a download in its staging directory."""
     trim_a = body.get("trim_a") or body.get("trim_start")
     trim_b = body.get("trim_b") or body.get("trim_end")
     trim_ranges = body.get("trim_ranges", [])
@@ -1795,7 +1466,10 @@ def _build_download_cmd(body, out_dir, url, ext, fmt_type, is_anim_export, use_c
     lufs_norm = body.get("lufs_norm", False)
     audio_meta = body.get("audio_meta", False)
 
-    cmd = [YTDLP_BIN, "--no-warnings", "--newline", "--progress-template", "%(progress._percent_str)s"]
+    cmd = [
+        YTDLP_BIN, "--ignore-config", "--no-warnings", "--newline", "--encoding", "utf-8",
+        "--progress-template", "%(progress._percent_str)s",
+    ]
 
     # Attach JS runtime for solving YouTube challenges (avoids 403 Forbidden)
     js_args = get_js_runtime_args()
@@ -1805,18 +1479,8 @@ def _build_download_cmd(body, out_dir, url, ext, fmt_type, is_anim_export, use_c
     if remote_ejs:
         cmd.extend(["--remote-components", "ejs:github"])
 
-    # Attach PO-Token if present in payload or global memory
-    po_token_val = body.get("po_token") or body.get("potoken")
-    if po_token_val:
-        update_po_token(po_token_val)
-    cur_po = _get_current_po_token()
-    youtube_args = []
-    if use_cookies and cur_po:
-        youtube_args.append(f"po_token=web+{cur_po}")
     if player_clients:
-        youtube_args.append(f"player_client={player_clients}")
-    if youtube_args:
-        cmd.extend(["--extractor-args", f"youtube:{';'.join(youtube_args)}"])
+        cmd.extend(["--extractor-args", f"youtube:player_client={player_clients}"])
 
     # Playlist & Rate Throttling
     is_playlist = bool(body.get("is_playlist", False))
@@ -1833,49 +1497,41 @@ def _build_download_cmd(body, out_dir, url, ext, fmt_type, is_anim_export, use_c
         if v_id and "list=" in url:
             url = f"https://www.youtube.com/watch?v={v_id}"
 
-    temp_cookie_path = None
-    if use_cookies:
-        netscape_str = _get_current_netscape_cookies()
-        browser_cookies = get_browser_cookies_args()
-        if browser_cookies:
-            cmd.extend(browser_cookies)
-        elif netscape_str:
-            try:
-                tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".ytck", delete=False, encoding="utf-8")
-                tmp.write(netscape_str)
-                tmp.close()
-                temp_cookie_path = tmp.name
-                cmd.extend(["--cookies", temp_cookie_path])
-            except Exception as e:
-                print(f"[YTDL] Error creating ephemeral cookie temp file for download: {e}")
-
     if FFMPEG_BIN != "ffmpeg":
         cmd.extend(["--ffmpeg-location", os.path.dirname(FFMPEG_BIN)])
 
-    # Chapters handling
+    # Explicit chapter selections take precedence over whole-video splitting.
+    split_chapters = split_chapters and not selected_chapters
+    sections = []
     if split_chapters:
         cmd.append("--split-chapters")
-    elif selected_chapters:
-        for ch in selected_chapters:
-            if ch.get("start") is not None and ch.get("end") is not None:
-                cmd.extend(["--download-sections", f"*{ch['start']}-{ch['end']}"])
-
-    # Trimming arguments (Multi-cuts or single cut)
-    if not split_chapters and not selected_chapters:
-        if trim_ranges and len(trim_ranges) > 0:
-            for tr in trim_ranges:
-                if isinstance(tr, dict) and tr.get("start") is not None and tr.get("end") is not None:
-                    cmd.extend(["--download-sections", f"*{tr['start']}-{tr['end']}"])
-                elif isinstance(tr, str) and "-" in tr:
-                    cmd.extend(["--download-sections", f"*{tr}"])
+    else:
+        if selected_chapters or trim_ranges:
+            for section in selected_chapters or trim_ranges:
+                if isinstance(section, dict) and section.get("start") is not None and section.get("end") is not None:
+                    sections.append(f"{section['start']}-{section['end']}")
+                elif isinstance(section, str) and "-" in section:
+                    sections.append(section)
         elif trim_a is not None and trim_b is not None and (str(trim_a) != "0:00" or str(trim_b) != ""):
-            cmd.extend(["--download-sections", f"*{trim_a}-{trim_b}"])
+            sections.append(f"{trim_a}-{trim_b}")
+        for section in dict.fromkeys(sections):
+            cmd.extend(["--download-sections", f"*{section}"])
+
+    cmd.extend(["--no-simulate", "--progress", "--print", "after_move:YTDL_OUTPUT:%(.{filepath,chapters})j"])
+    if split_chapters:
+        chapter_template = "%(title)s - %(section_number)03d %(section_title)s [%(id)s].%(ext)s"
+        cmd.extend(["-o", f"chapter:{os.path.join(out_dir, chapter_template)}"])
+    if body.get("subtitle_lang"):
+        language = re.escape(str(body["subtitle_lang"]))
+        cmd.extend(["--write-subs", "--write-auto-subs", "--sub-langs", f"^{language}$", "--convert-subs", "srt"])
+    if body.get("write_thumbnail"):
+        cmd.extend(["--write-thumbnail", "--convert-thumbnails", "jpg"])
 
     default_audio_spec = "bestaudio[language_preference>=10]/bestaudio[format_note*=original]/bestaudio[language_preference>=5]/bestaudio"
     audio_track = body.get("audio_track")
 
     if fmt_type == "audio":
-        audio_f_spec = f"{audio_track}/{default_audio_spec}/best" if audio_track else f"{default_audio_spec}/best"
+        audio_f_spec = f"{audio_track}[vcodec=none]" if audio_track else f"{default_audio_spec}/best"
         cmd.extend(["-f", audio_f_spec, "-x", "--audio-format", ext])
         audio_q = body.get("audio_quality") or body.get("quality")
         if audio_q:
@@ -1895,7 +1551,7 @@ def _build_download_cmd(body, out_dir, url, ext, fmt_type, is_anim_export, use_c
             fmt_id = str(body.get("format_id") or "")
             quality = str(body.get("quality") or "1080p")
             # Extract target height from quality field (e.g. "1080p" -> "1080")
-            target_h = quality.replace("p", "").strip() or "1080"
+            target_h = "2160" if quality.upper() == "4K" else quality.rstrip("p") or "1080"
             no_audio = bool(body.get("no_audio", False))
 
             has_real_fmt = fmt_id and not fmt_id.startswith("res:") and fmt_id not in ("", "undefined")
@@ -1907,11 +1563,14 @@ def _build_download_cmd(body, out_dir, url, ext, fmt_type, is_anim_export, use_c
                     format_spec = f"{v_only_fmt}/bestvideo[height<={target_h}]/bestvideo"
                 else:
                     format_spec = f"bestvideo[height<={target_h}]/bestvideo/best"
+            elif audio_track:
+                video_spec = fmt_id.split("+")[0] if has_real_fmt else f"bestvideo[height<={target_h}]/best[height<={target_h}]"
+                format_spec = f"({video_spec})+{audio_track}[vcodec=none]"
+                cmd.append("--audio-multistreams")
             else:
-                # Default: Include sound. Prefer selected audio_track or original audio stream.
-                a_spec = f"({audio_track}/{default_audio_spec})" if audio_track else f"({default_audio_spec})"
+                a_spec = f"({default_audio_spec})"
                 if has_real_fmt:
-                    if "+" in fmt_id and not audio_track:
+                    if "+" in fmt_id:
                         # fmt_id already includes audio combination (e.g. "137+140")
                         format_spec = f"{fmt_id}/bestvideo[height<={target_h}]+{a_spec}/bestvideo[height<={target_h}]+bestaudio/best"
                     else:
@@ -1921,29 +1580,42 @@ def _build_download_cmd(body, out_dir, url, ext, fmt_type, is_anim_export, use_c
                 else:
                     format_spec = f"bestvideo[height<={target_h}]+{a_spec}/bestvideo[height<={target_h}]+bestaudio/bestvideo[height<={target_h}]+best/best"
 
-            cmd.extend(["-f", format_spec, "--merge-output-format", ext])
+            # Matroska can hold the original streams until the output container is finalized.
+            cmd.extend(["-f", format_spec, "--merge-output-format", "mkv"])
         if audio_meta:
             cmd.extend(["--embed-metadata"])
 
-    out_template = os.path.join(out_dir, "%(title)s.temp_conv.%(ext)s" if is_anim_export else "%(title)s.%(ext)s")
-    cmd.extend(["-o", out_template, url])
-    return cmd, temp_cookie_path
+    section_suffix = " [%(section_start)s-%(section_end)s]" if len(set(sections)) > 1 else ""
+    out_template = os.path.join(out_dir, f"%(title)s{section_suffix}.%(ext)s")
+    cmd.extend(["-o", out_template, "--", url])
+    return cmd
 
 
 def _execute_download_subprocess(job, cmd, is_anim_export):
     """Execute yt-dlp download subprocess and stream progress into job dict."""
-    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **_subprocess_kwargs)
+    process = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+        **_subprocess_kwargs,
+    )
     job["process"] = process
 
     last_lines = []
+    video_files = []
     while True:
         if job.get("cancelled") or job.get("status") == "cancelled":
+            if process.poll() is None:
+                process.terminate()
             break
         line = process.stdout.readline()
         if not line and process.poll() is not None:
             break
         if line:
             line = line.strip()
+            if line.startswith("YTDL_OUTPUT:"):
+                result = json.loads(line.removeprefix("YTDL_OUTPUT:"))
+                video_files.append(result["filepath"])
+                video_files.extend(ch["filepath"] for ch in result.get("chapters") or [] if ch.get("filepath"))
+                continue
             last_lines.append(line)
             if len(last_lines) > 20:
                 last_lines.pop(0)
@@ -1951,21 +1623,133 @@ def _execute_download_subprocess(job, cmd, is_anim_export):
                 try:
                     clean_pct = line.replace("%", "").strip()
                     pct_val = float(clean_pct)
-                    job["progress"] = pct_val if not is_anim_export else (pct_val * 0.7)
+                    with jobs_lock:
+                        if not job.get("cancelled"):
+                            job["progress"] = pct_val if not is_anim_export else (pct_val * 0.7)
                 except:
                     pass
-            for prefix in ("[download] Destination:", "[Merger] Merging formats into", "[ExtractAudio] Destination:"):
-                if prefix in line:
-                    fname = line.split(prefix)[-1].strip().strip('"').strip("'")
-                    if fname:
-                        job["filename"] = fname
-    return process.returncode, last_lines
+    process.stdout.close()
+    return process.wait(), last_lines, video_files
+
+
+def _finalize_outputs(job, video_files, staging_dir, out_dir, ext, fmt_type, body):
+    if not video_files:
+        raise RuntimeError("yt-dlp did not report a completed file")
+
+    staging_dir = os.path.abspath(staging_dir)
+    sidecars = [
+        filename for filename in os.listdir(staging_dir)
+        if (body.get("subtitle_lang") and filename.endswith(".srt"))
+        or (body.get("write_thumbnail") and filename.endswith(".jpg"))
+    ]
+    finalized = []
+    for source in dict.fromkeys(video_files):
+        if job.get("cancelled"):
+            return
+        source = os.path.abspath(os.path.join(staging_dir, source))
+        if os.path.commonpath([staging_dir, source]) != staging_dir:
+            raise RuntimeError("yt-dlp reported a file outside the download staging directory")
+        stem, source_ext = os.path.splitext(os.path.basename(source))
+        if fmt_type == "audio":
+            finalized.append((source, stem, source_ext))
+            continue
+        prepared = os.path.join(staging_dir, f"final-{len(finalized)}.{ext}")
+        if ext in ("gif", "webp"):
+            with jobs_lock:
+                if job.get("cancelled"):
+                    return
+                job["progress"] = 85.0
+            if ext == "gif":
+                options = ["-vf", "fps=15,scale=720:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"]
+            else:
+                options = [
+                    "-vf", "fps=20,scale=1080:-1:flags=lanczos", "-c:v", "libwebp_anim",
+                    "-lossless", "0", "-quality", "80", "-loop", "0", "-an",
+                ]
+            _convert_staged_output(job, source, prepared, options)
+            finalized.append((prepared, stem, f".{ext}"))
+            continue
+        probe = subprocess.run(
+            [FFPROBE_BIN, "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json", source],
+            capture_output=True, check=True, **_subprocess_kwargs,
+        )
+        streams = json.loads(probe.stdout)["streams"]
+        video = next((s["codec_name"] for s in streams if s["codec_type"] == "video"), None)
+        if not video:
+            raise RuntimeError("The downloaded file has no video stream")
+        audio_streams = [s["codec_name"] for s in streams if s["codec_type"] == "audio"]
+        ff_args = ["-map", "0:v:0", "-c", "copy"]
+        if body.get("no_audio"):
+            ff_args.append("-an")
+        else:
+            if body.get("audio_track"):
+                if not audio_streams:
+                    raise RuntimeError("The selected audio track was not downloaded")
+                ff_args.extend(["-map", f"0:a:{len(audio_streams) - 1}"])
+                audio_streams = audio_streams[-1:]
+            else:
+                ff_args.extend(["-map", "0:a?"])
+            audio = set(audio_streams)
+            if ext == "mp4" and audio - {"aac"}:
+                ff_args.extend(["-c:a", "aac", "-b:a", "192k"])
+            if ext == "webm" and audio - {"opus", "vorbis"}:
+                ff_args.extend(["-c:a", "libopus"])
+        if ext == "webm" and video not in {"vp8", "vp9", "av1"}:
+            ff_args.extend(["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0"])
+        if ext == "mp4":
+            ff_args.extend(["-movflags", "+faststart"])
+        _convert_staged_output(job, source, prepared, ff_args)
+        finalized.append((prepared, stem, f".{ext}"))
+
+    with jobs_lock:
+        if job.get("cancelled"):
+            return
+        size_b = 0
+        for prepared, stem, extension in finalized:
+            associated = [
+                name for name in sidecars
+                if name == f"{stem}.jpg" or (name.startswith(f"{stem}.") and name.endswith(".srt"))
+            ]
+            target_stem = os.path.join(out_dir, stem)
+            index = 2
+            suffixes = [extension, *(name[len(stem):] for name in associated)]
+            while any(os.path.exists(target_stem + suffix) for suffix in suffixes):
+                target_stem = os.path.join(out_dir, f"{stem} ({index})")
+                index += 1
+            target = target_stem + extension
+            size_b += os.path.getsize(prepared)
+            os.rename(prepared, target)
+            for name in associated:
+                os.rename(os.path.join(staging_dir, name), target_stem + name[len(stem):])
+                sidecars.remove(name)
+            job["filename"] = target
+        job["filesize_str"] = (
+            f"{size_b / 1073741824:.2f} GB" if size_b >= 1073741824 else f"{round(size_b / 1048576)} MB"
+        )
+        job.update(status="complete", progress=100.0)
+
+
+def _convert_staged_output(job, source, destination, options):
+    if job.get("cancelled"):
+        return
+    process = subprocess.Popen(
+        [FFMPEG_BIN, "-nostdin", "-v", "error", "-i", source, *options, destination],
+        stderr=subprocess.PIPE, **_subprocess_kwargs,
+    )
+    job["process"] = process
+    if job.get("cancelled") and process.poll() is None:
+        process.terminate()
+    _, error = process.communicate()
+    if not job.get("cancelled") and (process.returncode != 0 or not os.path.isfile(destination)):
+        detail = error.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(detail or f"Could not create {os.path.basename(destination)}")
 
 
 def _run_download_task(job_id, body):
     job = jobs[job_id]
     url = job.get("url") or body.get("url", "")
     out_dir = job.get("output_dir") or body.get("out_dir") or DEFAULT_DOWNLOAD_DIR
+    video_staging = None
     try:
         fmt_type = body.get("type", "video") # "video" or "audio"
 
@@ -1975,17 +1759,21 @@ def _run_download_task(job_id, body):
             if ext not in valid_audio:
                 ext = "mp3"
         else:
-            ext = body.get("ext", "mp4").lower()
+            ext = (body.get("ext") or "mp4").lower()
+            if ext not in ("mp4", "webm", "mkv", "gif", "webp"):
+                ext = "mp4"
 
         is_anim_export = ext in ("gif", "webp")
         target_ext = ext
         if is_anim_export:
             ext = "mp4"
+        video_staging = tempfile.TemporaryDirectory(prefix=".ytdl-", dir=os.path.abspath(out_dir))
+        download_dir = video_staging.name
 
         strategies = [
-            {"use_cookies": True, "remote_ejs": False, "player_clients": None},
-            {"use_cookies": True, "remote_ejs": True, "player_clients": None},
-            {"use_cookies": False, "remote_ejs": True, "player_clients": "android_vr,android,ios,mweb,web"},
+            {"remote_ejs": False, "player_clients": None},
+            {"remote_ejs": True, "player_clients": None},
+            {"remote_ejs": True, "player_clients": "android_vr,android,ios,mweb,web"},
         ]
 
         returncode = 1
@@ -1993,81 +1781,29 @@ def _run_download_task(job_id, body):
         for strat in strategies:
             if job.get("cancelled") or job.get("status") == "cancelled":
                 break
-            temp_cookie_path = None
-            try:
-                cmd, temp_cookie_path = _build_download_cmd(
-                    body, out_dir, url, ext, fmt_type, is_anim_export, **strat
-                )
-                returncode, last_lines = _execute_download_subprocess(job, cmd, is_anim_export)
-            finally:
-                if temp_cookie_path and os.path.exists(temp_cookie_path):
-                    try:
-                        os.remove(temp_cookie_path)
-                    except Exception:
-                        pass
+            cmd = _build_download_cmd(body, download_dir, url, ext, fmt_type, is_anim_export, **strat)
+            returncode, last_lines, video_files = _execute_download_subprocess(job, cmd, is_anim_export)
             if returncode == 0 or job.get("cancelled") or job.get("status") == "cancelled":
                 break
 
-        if job.get("cancelled") or job.get("status") == "cancelled":
-            job["status"] = "cancelled"
-            job["progress"] = 0.0
-            with history_lock:
-                for h in history:
-                    if h.get("id") == job_id:
-                        h["status"] = job.get("status", "unknown")
-                        h["progress"] = job.get("progress", 0.0)
-                        h["filesize_str"] = job.get("filesize_str", "")
-                        if job.get("filename"):
-                            h["filename"] = job["filename"]
-                        if job.get("error"):
-                            h["error"] = job["error"]
-                        break
-                _save_history()
+        if job.get("cancelled"):
             return
 
         if returncode == 0:
-            if is_anim_export and job.get("filename") and os.path.exists(job["filename"]):
-                temp_mp4 = job["filename"]
-                final_path = temp_mp4.replace(".temp_conv.mp4", f".{target_ext}")
-                job["progress"] = 85.0
-                if target_ext == "gif":
-                    ff_conv = [FFMPEG_BIN, "-y", "-i", temp_mp4, "-vf", "fps=15,scale=720:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse", final_path]
-                else:
-                    ff_conv = [FFMPEG_BIN, "-y", "-i", temp_mp4, "-vf", "fps=20,scale=1080:-1:flags=lanczos", "-vcodec", "libwebp", "-lossless", "0", "-qscale", "80", "-preset", "default", "-loop", "0", "-an", "-vsync", "0", final_path]
-                subprocess.run(ff_conv, capture_output=True, **_subprocess_kwargs)
-                try:
-                    os.remove(temp_mp4)
-                except:
-                    pass
-                job["filename"] = final_path
-
-            job["progress"] = 100.0
-            job["status"] = "complete"
-            if job.get("filename") and os.path.exists(job["filename"]):
-                try:
-                    size_b = os.path.getsize(job["filename"])
-                    if size_b >= 1073741824:
-                        job["filesize_str"] = f"{size_b / 1073741824:.2f} GB"
-                    else:
-                        job["filesize_str"] = f"{round(size_b / 1048576)} MB"
-                except Exception:
-                    pass
+            _finalize_outputs(job, video_files, download_dir, out_dir, target_ext, fmt_type, body)
         else:
-            if job.get("cancelled"):
-                job["status"] = "cancelled"
-                job["progress"] = 0.0
-            else:
-                job["status"] = "error"
-                err_text = "\n".join(l for l in last_lines if "ERROR:" in l or "WARNING:" in l) or (last_lines[-1] if last_lines else "Download process exited with non-zero status")
-                job["error"] = err_text
-                print(f"[YTDL] Error downloading {job_id}: {err_text}")
-        with history_lock:
-            _save_history()
+            err_text = "\n".join(l for l in last_lines if "ERROR:" in l or "WARNING:" in l)
+            raise RuntimeError(err_text or (last_lines[-1] if last_lines else "Download process failed"))
     except Exception as e:
-        job["status"] = "error"
-        job["error"] = str(e)
+        with jobs_lock:
+            if not job.get("cancelled"):
+                job.update(status="error", error=str(e))
+        print(f"[YTDL] Error downloading {job_id}: {e}")
+    finally:
         with history_lock:
             _save_history()
+        if video_staging:
+            video_staging.cleanup()
 
 def _download_worker():
     while True:
@@ -2082,10 +1818,6 @@ def _download_worker():
                     continue
                 job["status"] = "processing"
             with history_lock:
-                for h in history:
-                    if h.get("id") == job_id:
-                        h["status"] = "processing"
-                        break
                 _save_history()
             _run_download_task(job_id, body)
         except Exception as e:
@@ -2114,8 +1846,6 @@ def main():
     print(f"  Running on: {platform.system()} ({platform.machine()})")
     print(f"  Listening at: http://{HOST}:{PORT}")
     print(f"=========================================================")
-    # Purge legacy cookies files from disk on startup for security
-    _purge_legacy_cookies()
     server = None
     for attempt in range(5):
         try:

@@ -1,17 +1,20 @@
 [Setup]
 AppId=YT Downloader
 AppName=YT Media Downloader Companion
-AppVersion=1.3.5
+AppVersion=1.3.6
+VersionInfoVersion=1.3.6.0
 AppPublisher=BlaxDEV
 AppPublisherURL=https://github.com/BlaxDEV
 DefaultDirName={localappdata}\YT-Downloader
 DefaultGroupName=YT-Downloader
-OutputBaseFilename=Setup_YT_Downloader-Win-v1.3.5
+OutputBaseFilename=Setup_YT_Downloader-Win-v1.3.6
 OutputDir=..\Output
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=lowest
+; Replace older uninstall logs that contain recursive deletion of the install directory.
+UninstallLogMode=overwrite
 SetupIconFile=..\icon.ico
 CloseApplications=force
 CloseApplicationsFilter=*.exe
@@ -25,17 +28,10 @@ Source: "..\tools\ffmpeg.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\tools\ffprobe.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\tools\yt-dlp.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}\tools"
-Type: filesandordirs; Name: "{app}"
-
 [Icons]
 Name: "{group}\YT Media Downloader Server"; Filename: "{app}\YTDownloader.exe"
 Name: "{userstartup}\YT Media Downloader Server"; Filename: "{app}\YTDownloader.exe"
 Name: "{group}\Uninstall YT Media Downloader"; Filename: "{uninstallexe}"
-
-[Run]
-Filename: "{app}\YTDownloader.exe"; Description: "Launch YT Media Downloader Server"; Flags: nowait postinstall runhidden
 
 [Code]
 var
@@ -102,26 +98,6 @@ begin
   // Wait for processes to fully close
   Sleep(1500);
   Result := True;
-end;
-
-procedure PurgeLegacyCookies;
-var
-  Paths: array[0..3] of String;
-  I: Integer;
-begin
-  Paths[0] := ExpandConstant('{userappdata}\..\Downloads\YTMediaDownloader\.yt_cookies.txt');
-  Paths[1] := ExpandConstant('{userappdata}\..\Downloads\YTMediaDownloader\.yt_cookies_temp.txt');
-  Paths[2] := ExpandConstant('{userdocs}\YTDownloader\.yt_cookies.txt');
-  Paths[3] := ExpandConstant('{userdocs}\YTDownloader\cookies.txt');
-
-  for I := 0 to 3 do
-  begin
-    if FileExists(Paths[I]) then
-    begin
-      DeleteFile(Paths[I]);
-      Log('Purged legacy cookie file: ' + Paths[I]);
-    end;
-  end;
 end;
 
 procedure InitializeWizard;
@@ -216,7 +192,6 @@ begin
 
   if CurStep = ssPostInstall then
   begin
-    PurgeLegacyCookies;
     // Auto-launch the new companion server after install/repair
     Exec(ExpandConstant('{app}\YTDownloader.exe'), '', '', SW_HIDE, ewNoWait, ResultCode);
   end;

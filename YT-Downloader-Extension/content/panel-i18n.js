@@ -93,7 +93,7 @@ window.YTDL.panelI18n = {
     if (panel.querySelector("#i18n-saveBtn")) panel.querySelector("#i18n-saveBtn").textContent = t("saveBtn") || "Guardar";
     if (panel.querySelector("#ytdl-txt-check-updates")) panel.querySelector("#ytdl-txt-check-updates").textContent = t("updateCheckBtn") || "Buscar actualizaciones";
     if (panel.querySelector("#ytdl-update-title")) panel.querySelector("#ytdl-update-title").textContent = t("updateTitle") || "¡Nueva actualización disponible!";
-    if (panel.querySelector("#ytdl-update-install-txt")) panel.querySelector("#ytdl-update-install-txt").textContent = t("updateInstallBtn") || "Instalar";
+    if (panel.querySelector("#ytdl-update-install-txt")) panel.querySelector("#ytdl-update-install-txt").textContent = t("updateInstallBtn") || "View on GitHub";
     if (panel.querySelector("#ytdl-update-btn-later")) panel.querySelector("#ytdl-update-btn-later").textContent = t("updateLaterBtn") || "Recordarme más tarde";
 
     if (panel.querySelector("#ytdl-v-add-trim")) panel.querySelector("#ytdl-v-add-trim").setAttribute("title", t("optAddTrim") || "+");
@@ -218,5 +218,6 @@ window.YTDL.panelI18n = {
       const textNode = aBtn.lastChild;
       if (textNode) textNode.textContent = " " + label;
     }
+    window.YTDL.download.syncCancelButtons(panel);
   }
 };

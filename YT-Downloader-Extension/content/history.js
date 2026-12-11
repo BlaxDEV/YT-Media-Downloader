@@ -205,10 +205,8 @@ window.YTDL.history = {
           cancelBtn.textContent = "...";
           try {
             await window.YTDL.serverPost("/cancel", { id: d.id });
-            d.status = "cancelled";
-            d.progress = 0;
-            this.loadHistoryData(panel);
-          } catch (err) {
+            await this.loadHistoryData(panel);
+          } finally {
             cancelBtn.disabled = false;
             cancelBtn.textContent = t("histCancelBtn") || "Cancelar";
           }

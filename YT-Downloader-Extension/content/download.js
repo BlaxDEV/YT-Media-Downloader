@@ -6,12 +6,61 @@
 window.YTDL = window.YTDL || {};
 
 window.YTDL.download = {
+  activeJob: null,
+  progressHideTimers: {},
+
+  syncCancelButtons(panel = document.getElementById("ytdl-popup-panel")) {
+    if (!panel) return;
+    const state = window.YTDL.state;
+    const lang = state.currentLang || state.defaultSettings.defLang || "en";
+
+    for (const button of panel.querySelectorAll("[data-cancel-download]")) {
+      const type = button.dataset.cancelDownload;
+      const job = this.activeJob?.type === type ? this.activeJob : null;
+      const label = job?.cancelFailed ? "cancelDownloadRetryBtn" : "cancelDownloadBtn";
+      button.textContent = window.YTDL_I18N_get(lang, label);
+      button.hidden = !job;
+      button.disabled = !!job?.cancelPending;
+      const downloadButton = panel.querySelector("#ytdl-dl-" + type);
+      downloadButton.hidden = !!job;
+    }
+  },
+
+  setActiveJob(type, id) {
+    this.activeJob = id ? { type, id, cancelPending: false, cancelFailed: false } : null;
+    this.syncCancelButtons();
+  },
+
+  finishDownload() {
+    window.YTDL.state.isDownloading = false;
+    this.setActiveJob();
+  },
+
+  async cancelActiveDownload(type) {
+    const job = this.activeJob;
+    if (job?.type !== type || job.cancelPending) return;
+
+    job.cancelPending = true;
+    job.cancelFailed = false;
+    this.syncCancelButtons();
+    const result = await window.YTDL.serverPost("/cancel", { id: job.id }).catch(() => null);
+    if (this.activeJob !== job) return;
+
+    if (!result?.cancelled && result?.status !== "not_found") {
+      job.cancelPending = false;
+      job.cancelFailed = true;
+      this.syncCancelButtons();
+    }
+  },
+
   // ─── Start Download ─────────────────────────────────────────
   async startDownload(type) {
     if (window.YTDL.state.isDownloading) return;
     window.YTDL.state.isDownloading = true;
+    clearTimeout(this.progressHideTimers[type]);
 
     const panel = document.getElementById("ytdl-popup-panel");
+    const pageUrl = window.location.href;
     const btn = panel.querySelector(`#ytdl-dl-${type}`);
     const progress = panel.querySelector(`#ytdl-${type === "video" ? "v" : "a"}-progress`);
     const bar = panel.querySelector(`#ytdl-${type === "video" ? "v" : "a"}-bar`);
@@ -28,27 +77,6 @@ window.YTDL.download = {
     if (bar) bar.style.width = "0%";
     if (pct) pct.textContent = t("downloadStarting");
 
-    // Prompt OS Save As Folder Dialog
-    try {
-      const folderRes = await window.YTDL.serverPost("/select_folder", { 
-        current_dir: window.YTDL.state.lastSelectedFolder || window.YTDL.state.customOutputDir || "" 
-      });
-
-      if (folderRes && folderRes.cancelled) {
-        window.YTDL.state.isDownloading = false;
-        btn.disabled = false;
-        if (progress) progress.style.display = "none";
-        return;
-      }
-
-      if (folderRes && folderRes.folder) {
-        window.YTDL.state.lastSelectedFolder = folderRes.folder;
-        window.YTDL.state.customOutputDir = folderRes.folder;
-      }
-    } catch (e) {
-      // Continue with existing default output dir if select_folder is unavailable
-    }
-
     const pageTitle = document.title.replace(/^\(\d+\)\s*/, "").replace(/ - YouTube$/, "") || "Video";
     const durSec = window.YTDL.state.videoInfo?.duration || window.YTDL.preview?.getYouTubeVideo()?.duration || 0;
     const durationStr = durSec ? window.YTDL.formatTime(durSec) : "";
@@ -62,6 +90,7 @@ window.YTDL.download = {
       duration_str: durationStr
     };
     if (type === "video") {
+      body.ext = panel.querySelector("#ytdl-v-fmt .ytdl-chip.active")?.dataset.v || "mp4";
       const fmtBtn = panel.querySelector("#ytdl-qualities .ytdl-q-btn.active");
       const fmtId = fmtBtn?.dataset?.fmt || "";
       const resText = fmtBtn?.querySelector(".ytdl-q-res")?.textContent || window.YTDL.state.defaultSettings.videoQuality || "1080p";
@@ -130,21 +159,8 @@ window.YTDL.download = {
     if (panel.querySelector("#ytdl-opt-audio-meta")?.checked || window.YTDL.state.defaultSettings.audioMeta) {
       body.audio_meta = true;
     }
-    const activeChipExt = panel.querySelector("#ytdl-v-fmt .ytdl-chip.active")?.dataset.v;
-    if (type === "video" && (activeChipExt === "gif" || activeChipExt === "webp")) {
-      body.ext = activeChipExt;
-    }
     const prefix2 = type === "video" ? "v" : "a";
-    const selectedPlaylist = window.YTDL.state[`selectedPlaylistItems_${prefix2}`] || [];
-    if (selectedPlaylist.length > 0) {
-      if (window.YTDL.state.lastSelectedFolder || window.YTDL.state.customOutputDir) {
-        body.output_dir = window.YTDL.state.lastSelectedFolder || window.YTDL.state.customOutputDir;
-      }
-      body.is_playlist = true;
-      await this.downloadPlaylistBatch(type, selectedPlaylist, body);
-      return;
-    }
-
+    const selectedPlaylist = (window.YTDL.state[`selectedPlaylistItems_${prefix2}`] || []).map(item => ({ ...item }));
     // Default: Single item download (Strictly exclude playlist mode and strip playlist query parameters)
     body.is_playlist = false;
     const vMatch = body.url ? body.url.match(/[?&]v=([a-zA-Z0-9_-]+)/) : null;
@@ -153,8 +169,7 @@ window.YTDL.download = {
     }
 
     if (window.YTDL.state[`selectedChapters_${prefix2}`] && window.YTDL.state[`selectedChapters_${prefix2}`].length > 0) {
-      body.split_chapters = true;
-      body.chapters = window.YTDL.state[`selectedChapters_${prefix2}`].map(x => x.range);
+      body.chapters = window.YTDL.state[`selectedChapters_${prefix2}`].map(chapter => ({ start: chapter.start, end: chapter.end }));
     }
     if (window.YTDL.state.lastSelectedFolder || window.YTDL.state.customOutputDir) {
       body.output_dir = window.YTDL.state.lastSelectedFolder || window.YTDL.state.customOutputDir;
@@ -173,10 +188,34 @@ window.YTDL.download = {
       delete body.trim_end;
     }
 
+    const folderRes = await window.YTDL.serverPost("/select_folder", { current_dir: body.output_dir || "" });
+    if (folderRes?.cancelled || window.location.href !== pageUrl ||
+        document.getElementById("ytdl-popup-panel") !== panel) {
+      window.YTDL.state.isDownloading = false;
+      btn.disabled = false;
+      if (progress) progress.style.display = "none";
+      return;
+    }
+    if (!folderRes?.folder) {
+      window.YTDL.state.isDownloading = false;
+      btn.disabled = false;
+      if (pct) pct.textContent = "Error: " + (folderRes?.error || t("errUnknown"));
+      return;
+    }
+    body.output_dir = folderRes.folder;
+    window.YTDL.state.lastSelectedFolder = folderRes.folder;
+    window.YTDL.state.customOutputDir = folderRes.folder;
+
+    if (selectedPlaylist.length > 0) {
+      await this.downloadPlaylistBatch(type, selectedPlaylist, body);
+      return;
+    }
+
     const res = await window.YTDL.serverPost("/download", body);
 
     if (res?.id) {
-      window.YTDL.state.activeJobId = res.id;
+      btn.disabled = false;
+      this.setActiveJob(type, res.id);
       this.pollProgress(type, res.id);
     } else {
       if (pct) pct.textContent = `Error: ${res?.error || t("errUnknown")}`;
@@ -220,6 +259,7 @@ window.YTDL.download = {
     };
     // Strip active-player-only single video parameters
     delete batchPayload.format_id;
+    delete batchPayload.audio_track;
     delete batchPayload.trim_a;
     delete batchPayload.trim_b;
     delete batchPayload.trim_start;
@@ -228,13 +268,15 @@ window.YTDL.download = {
     delete batchPayload.split_chapters;
     delete batchPayload.chapters;
 
-    let batchJobs = [];
-    try {
-      const batchRes = await window.YTDL.serverPost("/download_batch", batchPayload);
-      if (batchRes && batchRes.status === "ok" && Array.isArray(batchRes.jobs)) {
-        batchJobs = batchRes.jobs;
-      }
-    } catch (e) {}
+    const batchRes = await window.YTDL.serverPost("/download_batch", batchPayload);
+    if (batchRes?.status !== "ok" || !batchRes.jobs?.length) {
+      window.YTDL.state.isDownloading = false;
+      if (btn) btn.disabled = false;
+      if (pct) pct.textContent = "Error: " + (batchRes?.error || t("errUnknown"));
+      return;
+    }
+    const batchJobs = batchRes.jobs;
+    if (btn) btn.disabled = false;
 
     // Immediately load history so all playlist jobs show in Historial right away!
     window.YTDL.history?.loadHistoryData(panel);
@@ -243,51 +285,19 @@ window.YTDL.download = {
     let errorCount = 0;
     let cancelledCount = 0;
 
-    if (batchJobs.length > 0) {
-      for (let i = 0; i < batchJobs.length; i++) {
-        const j = batchJobs[i];
-        window.YTDL.state.activeJobId = j.id;
-        if (pct) pct.textContent = `[${i + 1}/${batchJobs.length}] ${j.title.slice(0, 20)}...`;
-        if (bar) bar.style.width = `${Math.round((i / batchJobs.length) * 100)}%`;
+    for (let i = 0; i < batchJobs.length; i++) {
+      const job = batchJobs[i];
+      this.setActiveJob(type, job.id);
+      if (pct) pct.textContent = "[" + (i + 1) + "/" + batchJobs.length + "] " + job.title.slice(0, 20) + "...";
+      if (bar) bar.style.width = `${Math.round((i / batchJobs.length) * 100)}%`;
 
-        const res = await this.pollProgressSync(type, j.id, i + 1, batchJobs.length, j.title);
-        if (res?.status === "complete") completedCount++;
-        else if (res?.status === "cancelled") cancelledCount++;
-        else if (res?.status === "error") errorCount++;
-      }
-    } else {
-      // Fallback for sequential execution if /download_batch is not available
-      for (let i = 0; i < cleanItems.length; i++) {
-        const item = cleanItems[i];
-        if (pct) pct.textContent = `[${i + 1}/${cleanItems.length}] ${item.title.slice(0, 20)}...`;
-        if (bar) bar.style.width = `${Math.round((i / cleanItems.length) * 100)}%`;
-
-        const itemBody = {
-          ...batchPayload,
-          url: item.url,
-          title: item.title,
-          thumbnail: item.thumbnail,
-          duration_str: item.duration_str,
-          is_playlist: false
-        };
-        delete itemBody.items;
-
-        const res = await window.YTDL.serverPost("/download", itemBody);
-        window.YTDL.history?.loadHistoryData(panel);
-        if (res?.id) {
-          window.YTDL.state.activeJobId = res.id;
-          const statusRes = await this.pollProgressSync(type, res.id, i + 1, cleanItems.length, item.title);
-          if (statusRes?.status === "complete") completedCount++;
-          else if (statusRes?.status === "cancelled") cancelledCount++;
-          else if (statusRes?.status === "error") errorCount++;
-        } else {
-          errorCount++;
-        }
-      }
+      const res = await this.pollProgressSync(type, job.id, i + 1, batchJobs.length, job.title);
+      if (res?.status === "complete") completedCount++;
+      else if (res?.status === "cancelled") cancelledCount++;
+      else if (res?.status === "error") errorCount++;
     }
 
-    window.YTDL.state.activeJobId = null;
-    window.YTDL.state.isDownloading = false;
+    this.finishDownload();
     window.YTDL.history?.loadHistoryData(panel);
 
     if (cancelledCount > 0 && completedCount === 0) {
@@ -325,7 +335,7 @@ window.YTDL.download = {
         const pct = panel?.querySelector(`#ytdl-${prefix}-pct`);
         const data = await window.YTDL.serverRequest(`/progress?id=${id}`);
 
-        if (!data || data.error) {
+        if (!data?.status) {
           errorCount++;
           if (errorCount > 5) {
             resolve({ status: "error", error: data?.error || "Connection lost" });
@@ -377,12 +387,11 @@ window.YTDL.download = {
       const getLang = () => window.YTDL?.state?.defaultSettings?.defLang || "en";
       const t = (k) => typeof window.YTDL_I18N_get === "function" ? window.YTDL_I18N_get(getLang(), k) : k;
 
-      if (!data || data.error) {
+      if (!data?.status) {
         errorCount++;
         if (errorCount > 5) {
           if (pct) pct.textContent = t("histError") || "Error";
-          window.YTDL.state.isDownloading = false;
-          if (btn) btn.disabled = false;
+          this.finishDownload();
           return;
         }
         setTimeout(check, 1500);
@@ -425,9 +434,8 @@ window.YTDL.download = {
       if (data.status === "complete") {
         if (bar) bar.style.width = "100%";
         if (pct) pct.textContent = t("histComplete") || "Complete";
-        window.YTDL.state.isDownloading = false;
+        this.finishDownload();
         if (btn) {
-          btn.disabled = false;
           btn.classList.add("ytdl-btn-success");
           const origNodes = Array.from(btn.childNodes);
           const svgNS = "http://www.w3.org/2000/svg";
@@ -461,7 +469,7 @@ window.YTDL.download = {
 
         window.YTDL.history.loadHistoryData(panel);
 
-        setTimeout(() => {
+        this.progressHideTimers[type] = setTimeout(() => {
           if (progress) progress.style.display = "none";
         }, 6000);
         return;
@@ -469,21 +477,21 @@ window.YTDL.download = {
 
       if (data.status === "cancelled") {
         if (pct) pct.textContent = t("histCancelled") || "Cancelado";
-        window.YTDL.state.isDownloading = false;
-        window.YTDL.state.activeJobId = null;
-        if (btn) btn.disabled = false;
+        this.finishDownload();
         window.YTDL.history?.loadHistoryData(panel);
-        setTimeout(() => {
+        this.progressHideTimers[type] = setTimeout(() => {
           if (progress) progress.style.display = "none";
         }, 2500);
         return;
       }
 
       if (data.status === "error") {
-        if (pct) pct.textContent = "Error";
-        window.YTDL.state.isDownloading = false;
-        window.YTDL.state.activeJobId = null;
-        if (btn) btn.disabled = false;
+        if (pct) {
+          pct.textContent = t("histError") || "Error";
+          pct.title = data.error || "";
+        }
+        this.finishDownload();
+        window.YTDL.history?.loadHistoryData(panel);
         return;
       }
 

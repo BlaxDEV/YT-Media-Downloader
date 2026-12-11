@@ -171,7 +171,8 @@ window.YTDL.panelEvents = {
         const selected = [];
         modal.querySelectorAll("#ytdl-modal-list input[type='checkbox']").forEach(cb => {
           if (cb.checked) {
-            selected.push({ range: cb.dataset.range, title: cb.dataset.title, text: `${cb.dataset.title} (${cb.dataset.range})` });
+            const { range, title, start, end } = cb.dataset;
+            selected.push({ range, title, start, end, text: title + " (" + range + ")" });
           }
         });
         window.YTDL.state[`selectedChapters_${prefix}`] = selected;
@@ -269,6 +270,10 @@ window.YTDL.panelEvents = {
 
     // Download Audio
     panel.querySelector("#ytdl-dl-audio").addEventListener("click", () => window.YTDL.download.startDownload("audio"));
+    panel.querySelectorAll("[data-cancel-download]").forEach(button => {
+      button.addEventListener("click", () => window.YTDL.download.cancelActiveDownload(button.dataset.cancelDownload));
+    });
+    window.YTDL.download.syncCancelButtons(panel);
 
     // Save Config
     panel.querySelector("#ytdl-save-cfg").addEventListener("click", () => {
@@ -401,6 +406,8 @@ window.YTDL.panelEvents = {
       cb.type = "checkbox";
       cb.dataset.range = range;
       cb.dataset.title = c.title;
+      cb.dataset.start = String(c.start_time);
+      cb.dataset.end = String(c.end_time);
       cb.checked = currentSelRanges.has(range);
       cb.addEventListener("change", () => this.updateModalSelectAllState(modal));
 

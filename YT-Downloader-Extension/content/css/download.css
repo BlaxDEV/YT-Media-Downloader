@@ -30,6 +30,19 @@
   cursor: not-allowed;
 }
 
+.ytdl-dl-btn[hidden] {
+  display: none;
+}
+
+.ytdl-dl-cancel-btn {
+  background: #484848;
+}
+
+.ytdl-dl-cancel-btn:hover:not(:disabled) {
+  background: #5b5b5b;
+  box-shadow: none;
+}
+
 /* ─── Progress ───────────────────────────────────────────────── */
 .ytdl-progress {
   display: flex;

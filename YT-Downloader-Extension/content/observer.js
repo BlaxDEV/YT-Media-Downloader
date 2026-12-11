@@ -34,7 +34,6 @@ window.YTDL.observer = {
         if (window.YTDL.isVideoPage()) {
           window.YTDL.state.formatsData = null;
           window.YTDL.state.videoInfo = null;
-          window.YTDL.state.isDownloading = false;
           window.YTDL.state.panelOpen = false;
           window.YTDL.state.scissorsUnlockedForVideo = false;
           window.YTDL.state.scissorsState = 0;

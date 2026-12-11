@@ -26,7 +26,7 @@ if (-not (Test-Path $InnoSetupPath)) {
     exit 1
 }
 
-$installerName = "Setup_YT_Downloader-Win-v1.3.5.exe"
+$installerName = "Setup_YT_Downloader-Win-v1.3.6.exe"
 $stagingDir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("yt-downloader-" + [guid]::NewGuid()))
 $stagedInstaller = Join-Path $stagingDir.FullName $installerName
 try {
