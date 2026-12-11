@@ -20,13 +20,6 @@
 
 Update the companion and extension together. The v1.3.6 companion requires the v1.3.6 extension. Firefox users should wait until v1.3.6 is available on Mozilla Add-ons before updating the companion.
 
-## What's new in v1.3.5
-
-- When quality loading fails or times out, the Video and Audio tabs display the error and offer **Retry**. Switching videos discards late responses from the previous video.
-- The companion shares one extraction and a 60-second deadline across its video information and formats requests.
-- Video and audio downloads prefer the original track by default. The track menu keeps the original and dubbed tracks selectable when they share a language, even if the dub has a higher bitrate.
-- The Edge and Chromium extension can retrieve video information and qualities through its background service worker.
-
 ## Browser builds and compatible videos
 
 Separate builds are available for Firefox (Gecko) and Chromium browsers, including Chrome and Edge. The v1.3.6 companion processes public YouTube videos without accessing browser profiles or YouTube session cookies. Videos that require signing in may be unavailable.
