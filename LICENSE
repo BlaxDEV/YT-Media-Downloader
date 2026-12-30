@@ -1,21 +1,14 @@
-MIT License
+Copyright (c) 2026 BlaxDEV. All rights reserved.
 
-Copyright (c) 2026 BlaxDEV
+The YT Media Downloader source code is publicly available for inspection and
+transparency. This notice grants no permission to redistribute the code or
+publish modified versions. Separate written permission from the copyright
+holder is required unless the activity is permitted by applicable law or
+GitHub's Terms of Service.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+GitHub's Terms of Service govern viewing and forking this public repository
+through GitHub.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+This notice applies to new releases of YT Media Downloader. It does not
+change the terms under which earlier versions were distributed or the
+licenses of third-party components.

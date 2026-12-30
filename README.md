@@ -144,7 +144,7 @@ python scripts/pack_extension.py
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE) — see the LICENSE file for details.
+New releases of YT Media Downloader are published with [All Rights Reserved](LICENSE). The source is available for inspection. Earlier versions distributed under the MIT License retain their original terms, and third-party components keep their own licenses.
 
 ---
 
